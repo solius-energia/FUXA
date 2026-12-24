@@ -21,6 +21,7 @@ var WebCamClient = require('./webcam');
 var MELSECclient = require('./melsec');
 var REDISclient = require('./redis');
 var SNMPclient = require('./snmp');
+var IEC61850client = require('./iec61850');
 
 const path = require('path');
 const utils = require('../utils');
@@ -139,6 +140,8 @@ function Device(data, runtime) {
             return null;
         }
         comm = SNMPclient.create(data, logger, events, manager, runtime);
+    } else if (data.type === DeviceEnum.IEC61850) {
+        comm = IEC61850client.create(data, logger, events, manager, runtime);
     }
     // else if (data.type === DeviceEnum.Template) {
     //     if (!TEMPLATEclient) {
@@ -335,7 +338,7 @@ function Device(data, runtime) {
                 }).catch(function (err) {
                     reject(err);
                 });
-            } else if (data.type === DeviceEnum.BACnet) {
+            } else if (data.type === DeviceEnum.BACnet || data.type === DeviceEnum.IEC61850) {
                 comm.browse(path).then(function (result) {
                     resolve(result);
                 }).catch(function (err) {
@@ -663,6 +666,7 @@ var DeviceEnum = {
     MELSEC: 'MELSEC',
     REDIS: 'REDIS',
     SNMP: 'SNMP',
+    IEC61850: 'IEC61850',
     // Template: 'template'
 }
 

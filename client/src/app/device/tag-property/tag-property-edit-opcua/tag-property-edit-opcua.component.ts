@@ -1,7 +1,7 @@
 import { Component, OnInit, Inject, OnDestroy, ViewChild, Output, EventEmitter } from '@angular/core';
 import { HmiService } from '../../../_services/hmi.service';
 import { MAT_DIALOG_DATA as MAT_DIALOG_DATA, MatDialogRef as MatDialogRef } from '@angular/material/dialog';
-import { Device, OpcUaTagType, Tag } from '../../../_models/device';
+import { Device, DeviceType, Iec61850TagType, OpcUaTagType, Tag } from '../../../_models/device';
 import { Subject, takeUntil } from 'rxjs';
 import { TreetableComponent, Node, NodeType } from '../../../gui-helpers/treetable/treetable.component';
 import { UntypedFormBuilder, UntypedFormGroup, Validators } from '@angular/forms';
@@ -17,7 +17,7 @@ export class TagPropertyEditOpcuaComponent implements OnInit, OnDestroy {
     @Output() result = new EventEmitter<any>();
     private destroy$ = new Subject<void>();
     @ViewChild(TreetableComponent, {static: false}) treetable: TreetableComponent;
-    tagType = OpcUaTagType;
+    tagType: any = OpcUaTagType;
 
     config = {
         height: '640px',
@@ -32,6 +32,9 @@ export class TagPropertyEditOpcuaComponent implements OnInit, OnDestroy {
         }
 
     ngOnInit() {
+        if (this.data.device.type === DeviceType.IEC61850) {
+            this.tagType = Iec61850TagType;
+        }
         if (this.data.tag) {
             this.formGroup = this.fb.group({
                 deviceName: [this.data.device.name, Validators.required],
@@ -88,7 +91,8 @@ export class TagPropertyEditOpcuaComponent implements OnInit, OnDestroy {
             nodes.forEach((n) => {
                 let node = new Node(n.id, n.name);
                 node.class = n.class;
-                node.property = this.getProperty(n);
+                node.property = n.type || this.getProperty(n);
+                node.type = n.type || '';
                 let enabled = true;
                 if (node.class === NodeType.Variable) {
                     const selected = tempTags.find((t: Tag) => t.address === n.id);
@@ -97,7 +101,7 @@ export class TagPropertyEditOpcuaComponent implements OnInit, OnDestroy {
                     }
                 }
                 this.treetable.addNode(node, parent, enabled, false);
-                if (node.class === NodeType.Variable) {
+                if (node.class === NodeType.Variable && !n.type) {
                     this.hmiService.askNodeAttributes(this.data.device.id, n);
                 }
             });

@@ -128,7 +128,7 @@ export class DeviceTagSelectionComponent implements OnInit, AfterViewInit, OnDes
 
     onAddDeviceTag(device: Device) {
         let newTag = new Tag(Utils.getGUID(TAG_PREFIX));
-        if (device.type === DeviceType.OPCUA) {
+        if (device.type === DeviceType.OPCUA || device.type === DeviceType.IEC61850) {
             this.tagPropertyService.addTagsOpcUa(device).subscribe(result => {
                 this.loadDevicesTags();
             });

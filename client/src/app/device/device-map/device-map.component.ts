@@ -143,6 +143,7 @@ export class DeviceMapComponent implements OnInit, OnDestroy, AfterViewInit {
             });
             this.plugins.push(DeviceType.WebAPI);
             this.plugins.push(DeviceType.MQTTclient);
+            this.plugins.push(DeviceType.IEC61850);
             this.plugins.push(DeviceType.internal);
         } else {
             this.plugins.push(DeviceType.internal);
@@ -395,6 +396,8 @@ export class DeviceMapComponent implements OnInit, OnDestroy, AfterViewInit {
         if (device.property) {
             if (device.type === DeviceType.OPCUA) {
                 result = 'OPC-UA';
+            } else if (device.type === DeviceType.IEC61850) {
+                result = 'IEC 61850';
             } else if (device.type === DeviceType.SiemensS7) {
                 result = 'Port: ';
                 if (device.property.port) {

@@ -204,7 +204,7 @@ function DaqNode(_settings, _log, _id, _currentStorate) {
                             addMapfnc.push(_insertTagToMap(prop.id, prop.name, prop.type));
                         }
                     } else {
-                        addDaqfnc.push(_insertTagValue(daqTagsMap[tagid].mapid, tag.value));
+                        addDaqfnc.push(_insertTagValue(daqTagsMap[tagid].mapid, tag.value, tag.exactTime ? tag.timestamp : null));
                     }
                 }
                 // check function to insert in map            
@@ -618,9 +618,9 @@ function DaqNode(_settings, _log, _id, _currentStorate) {
         });
     }
 
-    function _insertTagValue(mapid, value) {
+    function _insertTagValue(mapid, value, exactTime) {
         return new Promise(function (resolve, reject) {
-            var ts = new Date().getTime();
+            var ts = exactTime || new Date().getTime();     // the time of an event given by the device
             var sqlRequest = "INSERT INTO data (dt, id, value) VALUES (?, ?, ?)";
             db_daqdata.run(sqlRequest, [ts, mapid, value], function (err) {
                 if (err !== null) {

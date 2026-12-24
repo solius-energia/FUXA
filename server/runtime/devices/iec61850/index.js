@@ -1,0 +1,705 @@
+/**
+ * Driver IEC 61850: MMS client for monitoring. Values are read by polling and, if enabled, updated by reports.
+ * There is no control service: the driver never writes a data point. The only writes are those that
+ * reserve and enable a report control block, and only when the device settings ask for reports.
+ *
+ * Tag address: <logical device>/<logical node>.<data object>.<attribute>[<functional constraint>]
+ *              e.g. IED1PROT/MMXU1.TotW.mag.f[MX]
+ */
+
+'use strict';
+
+const utils = require('../../utils');
+const deviceUtils = require('../device-utils');
+const { MmsClient } = require('./mms');
+
+const ADDRESS_REGEX = /^([^/\s]+)\/([^.\s]+)\.([^[\s]+)\[([A-Z]{2})\]$/;
+const REPORT_REGEX = /^([^/\s]+)\/([^.$\s]+)[.$](?:(?:BR|RP)[.$])?([^.$\s]+)$/;
+const HIDDEN_CONSTRAINTS = new Set(['BR', 'RP', 'LG', 'GO', 'GS', 'MS', 'US', 'CO']);     // control blocks and controls
+const READ_CHUNK = 10;                  // data objects per read request
+const HISTORY_AGE = 30000;              // older report entries (buffered while offline) go to the history only
+const CLOSE_TIMEOUT = 2000;
+const VALIDITY = ['good', 'invalid', 'reserved', 'questionable'];
+
+const OptionalField = { sequence: 1, time: 2, reason: 3, dataSet: 4, reference: 5, overflow: 6, entryId: 7, revision: 8, segmentation: 9 };
+const TimeQuality = { clockFailure: 0x40, notSynchronized: 0x20 };
+
+function parseAddress(address) {
+    const match = ADDRESS_REGEX.exec(String(address || '').trim());
+    if (!match) {
+        return null;
+    }
+    const [, domain, node, path, constraint] = match;
+    const names = path.split('.');
+    const object = [node, constraint, names[0]].join('$');
+    return { domain, object, path: [object, ...names.slice(1)].join('$') };
+}
+
+function toAddress(domain, path) {
+    const [node, constraint, ...names] = path.split('$');
+    return `${domain}/${node}.${names.join('.')}[${constraint}]`;
+}
+
+const keyOf = (domain, item) => `${domain}/${item}`;
+
+/**
+ * Leaves of a structured value: path -> { type, value }
+ */
+function flatten(spec, data, path, leaves) {
+    if (spec && spec.type === 'structure' && data.type === 'structure') {
+        spec.components.forEach((component, index) => {
+            if (data.value[index]) {
+                flatten(component.spec, data.value[index], `${path}$${component.name}`, leaves);
+            }
+        });
+    } else if (!data.error) {
+        leaves.set(path, data);
+    }
+    return leaves;
+}
+
+/**
+ * Attribute 'q' or 't' of the closest parent of a leaf
+ */
+function siblingOf(leaves, path, name) {
+    const names = path.split('$');
+    for (let size = names.length - 1; size >= 3; size--) {
+        const leaf = leaves.get([...names.slice(0, size), name].join('$'));
+        if (leaf) {
+            return leaf;
+        }
+    }
+    return null;
+}
+
+const validityOf = bits => VALIDITY[bits[0] * 2 + bits[1]] || 'good';
+
+/**
+ * Value of a leaf for a tag: double point as 0 intermediate, 1 off, 2 on, 3 bad; quality as text; time as milliseconds
+ */
+function toTagValue(leaf, path, type) {
+    let value = leaf.value;
+    if (leaf.type === 'bit-string') {
+        value = path.endsWith('$q') && value.length >= 2 ? validityOf(value) : value.reduce((total, bit) => total * 2 + bit, 0);
+    } else if (leaf.type === 'utc-time') {
+        value = value.time;
+    } else if (leaf.type === 'octet-string') {
+        value = value.toString('hex');
+    }
+    if (Array.isArray(value) || (typeof value === 'number' && !Number.isFinite(value))) {
+        return null;
+    }
+    return typeof value === 'boolean' && type === 'Number' ? Number(value) : value;
+}
+
+function tagTypeOf(name, spec) {
+    if (spec.type === 'boolean') {
+        return 'Boolean';
+    }
+    if (['visible-string', 'mms-string', 'octet-string'].includes(spec.type) || (name === 'q' && spec.type === 'bit-string')) {
+        return 'String';
+    }
+    return 'Number';
+}
+
+/**
+ * Entries of a report: { id, dataSet, entryId, time, overflow, included: [{ index, data, reason }] }
+ */
+function parseReport(results) {
+    let position = 0;
+    const next = () => {
+        if (position >= results.length) {
+            throw new Error('truncated report');
+        }
+        return results[position++];
+    };
+    const report = { id: next().value };
+    const fields = next().value;
+    const has = name => !!fields[OptionalField[name]];
+    if (has('sequence')) { next(); }
+    if (has('time')) { report.time = next().value; }
+    if (has('dataSet')) { report.dataSet = next().value; }
+    if (has('overflow')) { report.overflow = next().value; }
+    if (has('entryId')) { report.entryId = next().value; }
+    if (has('revision')) { next(); }
+    if (has('segmentation')) { next(); next(); }
+    const indexes = next().value.flatMap((bit, index) => bit ? [index] : []);
+    if (has('reference')) { position += indexes.length; }
+    report.included = indexes.map(index => ({ index, data: next() }));
+    if (has('reason')) {
+        report.included.forEach(entry => { entry.reason = next().value; });
+    }
+    return report;
+}
+
+function Iec61850Client(_data, _logger, _events, _runtime) {
+    let data = JSON.parse(JSON.stringify(_data));
+    const logger = _logger;
+    const events = _events;
+    const runtime = _runtime;
+    const self = this;
+
+    let client = null;
+    let generation = 0;             // changed by connect and disconnect, to ignore what belongs to an old connection
+    let connected = false;
+    let working = false;
+    let lastStatus = '';
+    let lastTimestampValue = 0;
+
+    let tagMap = {};                // tagId -> tag with { target: { domain, object, path } }
+    let objects = new Map();        // object key -> { domain, object, tagIds, leaves }
+    let varsValue = {};
+    let tagErrors = {};
+    let chunkSize = READ_CHUNK;
+
+    const types = new Map();        // item key -> type, kept between connections
+    const names = new Map();        // domain -> variable names, kept between connections
+    const lastEntries = new Map();  // buffered report control block -> last EntryID received
+    const ownBlocks = new Set();    // blocks enabled before, a device keeps them reserved for this client for a while
+    let reports = new Map();        // report id -> enabled control block { key, domain, item, buffered, members }
+    let updates = Promise.resolve();
+
+    this.connect = async function () {
+        const attempt = ++generation;
+        if (client) {
+            client.close();
+            client = null;
+        }
+        const { host, port, timeout } = _getOptions();
+        if (!host) {
+            _emitStatus('connect-failed');
+            throw new Error('missing address');
+        }
+        logger.info(`'${data.name}' try to connect ${host}:${port}`, true);
+        const current = client = new MmsClient({ host, port, timeout });
+        reports = new Map();
+        current.on('report', results => _enqueue(() => attempt === generation && _onReport(results)));
+        current.on('close', err => {
+            if (attempt === generation && connected) {
+                connected = false;
+                logger.error(`'${data.name}' connection lost! ${err ? err.message : ''}`);
+                _emitStatus('connect-error');
+                _enqueue(() => attempt === generation && _clearVarsValue());
+            }
+        });
+        try {
+            await current.connect();
+            _assertCurrent(attempt);
+            await _enableReports(current);
+            _assertCurrent(attempt);
+        } catch (err) {
+            current.close();
+            if (attempt === generation) {
+                _emitStatus('connect-error');
+                _clearVarsValue();
+            }
+            throw err;
+        }
+        connected = true;
+        chunkSize = READ_CHUNK;
+        lastTimestampValue = Date.now();
+        logger.info(`'${data.name}' connected!`, true);
+        _emitStatus('connect-ok');
+        this.polling();
+    };
+
+    this.disconnect = async function () {
+        generation++;
+        connected = false;
+        const closing = client;
+        const enabled = [...reports.values()];
+        client = null;
+        reports = new Map();
+        if (closing) {
+            const release = Promise.all(enabled.map(block => _write(closing, block, 'RptEna', 'boolean', false).catch(() => { })));
+            await Promise.race([release, new Promise(resolve => setTimeout(resolve, CLOSE_TIMEOUT))]);
+            await closing.close();
+        }
+        _emitStatus('connect-off');
+        _clearVarsValue();
+        logger.info(`'${data.name}' disconnected!`, true);
+        return true;
+    };
+
+    this.polling = async function () {
+        if (!connected || working) {
+            return;     // a slow poll ends by itself: every request has a timeout that closes the connection
+        }
+        const attempt = generation;
+        const current = client;
+        working = true;
+        try {
+            if (objects.size) {
+                await _loadTypes(current, [...objects.values()].map(({ domain, object }) => ({ domain, item: object })));
+                await _readObjects(current, attempt);
+            } else {
+                await current.getDomains();     // keeps the connection status right without tags
+            }
+            if (attempt === generation && connected) {
+                lastTimestampValue = Date.now();
+                if (lastStatus !== 'connect-ok') {
+                    _emitStatus('connect-ok');
+                }
+            }
+        } catch (err) {
+            if (attempt === generation) {
+                logger.error(`'${data.name}' polling error! ${err.message || err}`);
+            }
+        } finally {
+            working = false;
+        }
+    };
+
+    this.load = function (_d) {
+        data = JSON.parse(JSON.stringify(_d));
+        varsValue = {};
+        tagErrors = {};
+        tagMap = {};
+        objects = new Map();
+        for (const id in data.tags) {
+            const target = parseAddress(data.tags[id].address);
+            if (!target) {
+                logger.warn(`'${data.name}' tag ${data.tags[id].name} (${id}) invalid address '${data.tags[id].address}'`);
+                continue;
+            }
+            tagMap[id] = { ...data.tags[id], id, target };
+            const key = keyOf(target.domain, target.object);
+            if (!objects.has(key)) {
+                objects.set(key, { domain: target.domain, object: target.object, tagIds: [], leaves: new Map(), reported: new Map() });
+            }
+            objects.get(key).tagIds.push(id);
+        }
+        logger.info(`'${data.name}' data loaded (${Object.keys(tagMap).length})`, true);
+    };
+
+    this.getValues = () => varsValue;
+
+    this.getValue = (id) => varsValue[id] ? { id, value: varsValue[id].value, ts: lastTimestampValue } : null;
+
+    this.getStatus = () => lastStatus;
+
+    this.getTagProperty = function (id) {
+        return tagMap[id] ? { id, name: tagMap[id].name, type: tagMap[id].type, format: tagMap[id].format } : null;
+    };
+
+    this.setValue = async function (id) {
+        logger.warn(`'${data.name}' setValue(${id}) ignored: the IEC 61850 driver is read only`);
+        return false;
+    };
+
+    this.isConnected = () => connected;
+
+    this.bindAddDaq = function (fnc) {
+        this.addDaq = fnc;
+    };
+    this.addDaq = null;
+
+    this.lastReadTimestamp = () => lastTimestampValue;
+
+    this.getTagDaqSettings = (id) => (data.tags[id] ? data.tags[id].daq : null);
+
+    this.setTagDaqSettings = (id, settings) => {
+        if (data.tags[id]) {
+            utils.mergeObjectsValues(data.tags[id].daq, settings);
+        }
+    };
+
+    /**
+     * Children of a node of the device model, a leaf has the tag address as id
+     */
+    this.browse = async function (node) {
+        if (!connected) {
+            throw new Error('not connected');
+        }
+        const current = client;
+        const folder = (id, name) => ({ id, name, class: 1 });
+        const id = node && node.id;
+        if (!id) {
+            return (await current.getDomains()).map(domain => folder(domain, domain));
+        }
+        const slash = id.indexOf('/');
+        const domain = slash < 0 ? id : id.slice(0, slash);
+        const path = slash < 0 ? '' : id.slice(slash + 1);
+        const level = path ? path.split('$').length : 0;
+        if (level < 3) {
+            const prefix = path ? path + '$' : '';
+            return (await _getNames(current, domain))
+                .filter(name => name.startsWith(prefix) && name.split('$').length === level + 1)
+                .map(name => name.slice(prefix.length))
+                .filter(name => level !== 1 || !HIDDEN_CONSTRAINTS.has(name))
+                .map(name => folder(`${domain}/${prefix}${name}`, name));
+        }
+        const object = path.split('$').slice(0, 3).join('$');
+        let spec = await _getType(current, domain, object);
+        for (const name of path.split('$').slice(3)) {
+            spec = ((spec.components || []).find(component => component.name === name) || {}).spec || {};
+        }
+        return (spec.components || []).filter(component => component.spec.type !== 'array').map(component =>
+            component.spec.type === 'structure' ? folder(`${id}$${component.name}`, component.name) : {
+                id: toAddress(domain, `${path}$${component.name}`), name: component.name, class: 2, type: tagTypeOf(component.name, component.spec)
+            });
+    };
+
+    function _getOptions() {
+        const property = data.property || {};
+        const options = property.options && typeof property.options === 'object' ? property.options : {};
+        const [host, port] = String(property.address || '').trim().split(':');
+        return {
+            host,
+            port: parseInt(port, 10) || 102,
+            timeout: parseInt(options.timeout, 10) || 5000,
+            reports: String(options.reports || '').split(/[\s,;]+/).filter(Boolean),
+            keepInvalid: options.keepInvalid === true
+        };
+    }
+
+    function _assertCurrent(attempt) {
+        if (attempt !== generation) {
+            throw new Error('connection replaced');
+        }
+    }
+
+    /** The values are updated one source at a time, in the order received */
+    function _enqueue(action) {
+        updates = updates.then(action).catch(err => logger.error(`'${data.name}' update error! ${err.message || err}`));
+        return updates;
+    }
+
+    async function _getNames(current, domain) {
+        if (!names.has(domain)) {
+            names.set(domain, await current.getVariables(domain));
+        }
+        return names.get(domain);
+    }
+
+    async function _getType(current, domain, item) {
+        const key = keyOf(domain, item);
+        if (!types.has(key)) {
+            types.set(key, await current.getType({ domain, item }));
+        }
+        return types.get(key);
+    }
+
+    /**
+     * Types missing on the device are asked again at the next poll and reported once per tag
+     */
+    async function _loadTypes(current, items) {
+        for (const { domain, item } of items) {
+            try {
+                await _getType(current, domain, item);
+            } catch (err) {
+                if (!current.connected) {
+                    throw err;
+                }
+                const object = objects.get(keyOf(domain, item));
+                for (const id of object ? object.tagIds : []) {
+                    _setTagError(id, err.message);
+                    varsValue[id] = await _composeEntry(tagMap[id], null, null, Date.now());
+                }
+            }
+        }
+    }
+
+    async function _readObjects(current, attempt) {
+        const pending = [...objects.entries()].filter(([key]) => types.has(key)).map(([, object]) => object);
+        for (let start = 0; start < pending.length;) {
+            const chunk = pending.slice(start, start + chunkSize);
+            let results;
+            try {
+                results = await current.read(chunk.map(({ domain, object }) => ({ domain, item: object })));
+            } catch (err) {
+                if (!current.connected || chunk.length === 1) {
+                    if (!current.connected) {
+                        throw err;
+                    }
+                    results = [{ error: err.message }];
+                } else {
+                    chunkSize = Math.max(1, Math.floor(chunkSize / 2));     // too much for this device
+                    continue;
+                }
+            }
+            start += chunk.length;
+            await _enqueue(async () => {
+                if (attempt !== generation || !connected) {
+                    return;
+                }
+                const changed = {};
+                for (let index = 0; index < chunk.length; index++) {
+                    const object = chunk[index];
+                    if (objects.get(keyOf(object.domain, object.object)) !== object) {
+                        continue;       // the tags were loaded again
+                    }
+                    const spec = types.get(keyOf(object.domain, object.object));
+                    object.leaves = results[index].error ? new Map() : flatten(spec, results[index], object.object, new Map());
+                    Object.assign(changed, await _updateTags(object, object.tagIds, Date.now(), results[index].error));
+                }
+                _saveDaq(changed);
+                if (start >= pending.length) {
+                    _emitValues();
+                }
+            });
+        }
+    }
+
+    /**
+     * Compose the tags of a data object from its leaves, return those to save in the history
+     */
+    async function _updateTags(object, tagIds, timestamp, error, { exactTime, newEvent } = {}) {
+        const { keepInvalid } = _getOptions();
+        const toDaq = {};
+        for (const id of tagIds) {
+            const tag = tagMap[id];
+            const { path } = tag.target;
+            const leaf = object.leaves.get(path);
+            _setTagError(id, error || (leaf ? null : 'not found on the device'));
+            let raw = leaf ? toTagValue(leaf, path, tag.type) : null;
+            const quality = siblingOf(object.leaves, path, 'q');
+            if (!keepInvalid && quality && !/\$[qt]$/.test(path) && validityOf(quality.value) === 'invalid') {
+                raw = null;
+            }
+            const entry = await _composeEntry(tag, raw, varsValue[id], timestamp, exactTime);
+            const toSave = deviceUtils.tagDaqToSave(entry, timestamp) || (newEvent && entry.daq && entry.daq.enabled && entry.daq.changed);
+            if (raw !== null && toSave) {
+                toDaq[id] = entry;
+            }
+            varsValue[id] = { ...entry, changed: false };
+        }
+        return toDaq;
+    }
+
+    async function _composeEntry(tag, raw, previous, timestamp, exactTime) {
+        const value = raw === null ? null : await deviceUtils.tagValueCompose(raw, previous ? previous.value : null, tag, runtime);
+        return { id: tag.id, rawValue: raw, value, type: tag.type, daq: data.tags[tag.id].daq, timestamp, changed: !previous || previous.rawValue !== raw, exactTime: !!exactTime, tagref: tag };
+    }
+
+    function _setTagError(id, error) {
+        if (error && tagErrors[id] !== error) {
+            logger.warn(`'${data.name}' tag ${tagMap[id].name} (${tagMap[id].address}) ${error}`);
+        }
+        tagErrors[id] = error;
+    }
+
+    /* ---- reports ---- */
+
+    async function _write(current, block, name, type, value) {
+        return current.write({ domain: block.domain, item: `${block.item}$${name}` }, { type, value });
+    }
+
+    /**
+     * Enable the configured report control blocks, '*' takes one free instance of each block with tags in its data set.
+     * A block in use by another client is never touched. Without reports the tags are still updated by polling.
+     */
+    async function _enableReports(current) {
+        const { reports: configured } = _getOptions();
+        const groups = [];
+        for (const name of configured) {
+            if (name === '*') {
+                groups.push(...await _findReportGroups(current));
+                continue;
+            }
+            const match = REPORT_REGEX.exec(name);
+            if (match) {
+                groups.push(['BR', 'RP'].map(constraint => ({ domain: match[1], item: `${match[2]}$${constraint}$${match[3]}` })));
+            } else {
+                logger.warn(`'${data.name}' invalid report control block '${name}'`);
+            }
+        }
+        for (const group of groups) {
+            const failures = [];
+            let enabled = false;
+            for (const { domain, item } of group) {
+                try {
+                    enabled = await _enableReport(current, domain, item);
+                    break;
+                } catch (err) {
+                    if (!current.connected) {
+                        throw err;
+                    }
+                    failures.push(`${domain}/${item}: ${err.message}`);
+                }
+            }
+            if (!enabled && failures.length === group.length) {
+                logger.warn(`'${data.name}' no report enabled, polling only (${failures.join('; ')})`);
+            }
+        }
+    }
+
+    async function _findReportGroups(current) {
+        const groups = new Map();
+        for (const domain of new Set([...objects.values()].map(object => object.domain))) {
+            for (const item of await _getNames(current, domain)) {
+                if (/^[^$]+\$(BR|RP)\$[^$]+$/.test(item)) {
+                    const key = keyOf(domain, item.replace(/\d{2}$/, ''));      // instances have a two digit suffix
+                    groups.set(key, [...(groups.get(key) || []), { domain, item }]);
+                }
+            }
+        }
+        // the block used before has the entries buffered since then
+        const used = block => lastEntries.has(keyOf(block.domain, block.item)) ? 0 : 1;
+        return [...groups.values()].map(group => group.sort((a, b) => used(a) - used(b)));
+    }
+
+    /**
+     * Return false when the data set of the block has no tag
+     */
+    async function _enableReport(current, domain, item) {
+        const [result] = await current.read([{ domain, item }]);
+        if (result.error) {
+            throw new Error(result.error);
+        }
+        const fields = flatten(await _getType(current, domain, item), result, '', new Map());
+        const field = name => (fields.get(`$${name}`) || {}).value;
+        const block = { key: keyOf(domain, item), domain, item, buffered: item.split('$')[1] === 'BR' };
+        if (!field('DatSet')) {
+            throw new Error('without data set');
+        }
+        const [setDomain, setItem] = field('DatSet').split('/');
+        const members = await current.getDataSetMembers({ domain: setDomain, item: setItem });
+        block.dataSet = field('DatSet');
+        block.members = members.map(member => ({ ...member, object: String(member.item).split('$').slice(0, 3).join('$') }))
+            .map(member => ({ ...member, used: objects.has(keyOf(member.domain, member.object)) }));
+        if (!block.members.some(member => member.used)) {
+            return false;
+        }
+        if (field('RptEna') || ((field('Resv') || field('ResvTms')) && !ownBlocks.has(block.key))) {
+            throw new Error('in use by another client');
+        }
+        for (const member of block.members.filter(member => member.used)) {
+            await _getType(current, member.domain, member.item);
+        }
+        const fieldsWanted = [OptionalField.time, OptionalField.reason, ...(block.buffered ? [OptionalField.entryId, OptionalField.overflow] : [])];
+        const optional = field('OptFlds') || [];
+        if (fieldsWanted.some(bit => !optional[bit])) {
+            await _write(current, block, 'OptFlds', 'bit-string', Array.from({ length: 10 }, (_, bit) => optional[bit] || fieldsWanted.includes(bit) ? 1 : 0))
+                .catch(err => logger.warn(`'${data.name}' ${block.key} optional fields not changed: ${err.message}`));
+        }
+        if (block.buffered && lastEntries.has(block.key)) {
+            await _write(current, block, 'EntryID', 'octet-string', lastEntries.get(block.key)).catch(() => { });    // no longer in the buffer: all is sent
+        }
+        const reportId = field('RptID') || block.key;
+        reports.set(reportId, block);       // before enabling, the first report comes at once
+        try {
+            await _write(current, block, 'RptEna', 'boolean', true);
+        } catch (err) {
+            reports.delete(reportId);
+            throw err;
+        }
+        ownBlocks.add(block.key);
+        logger.info(`'${data.name}' reports enabled: ${block.key} (${block.dataSet})`, true);
+        return true;
+    }
+
+    async function _onReport(results) {
+        const report = parseReport(results);
+        const block = reports.get(report.id) || [...reports.values()].find(item => report.dataSet && item.dataSet === report.dataSet);
+        if (!block) {
+            return;
+        }
+        if (report.overflow && lastEntries.has(block.key)) {
+            logger.warn(`'${data.name}' ${block.key} buffer overflow, some events were lost`);
+        }
+        const touched = new Map();
+        for (const { index, data: value, reason } of report.included) {
+            const member = block.members[index];
+            const key = member && keyOf(member.domain, member.object);
+            const object = objects.get(key);
+            if (!object || value.error) {
+                continue;
+            }
+            if (!touched.has(key)) {
+                touched.set(key, { object, leaves: new Map(), event: false });
+            }
+            const entry = touched.get(key);
+            flatten(types.get(keyOf(member.domain, member.item)), value, member.item, entry.leaves);
+            entry.event = entry.event || !reason || !!(reason[1] || reason[2] || reason[3]);    // data, quality change or update
+        }
+        const now = Date.now();
+        for (const { object, leaves, event } of touched.values()) {
+            // history of each tag with the time of its own event
+            const live = [];
+            for (const id of object.tagIds) {
+                const { path } = tagMap[id].target;
+                const quality = siblingOf(leaves, path, 'q');
+                if (!leaves.has(path) && !quality) {
+                    continue;
+                }
+                // a poll may have seen the change just before the report: the event is saved anyway, with its own time
+                const raw = leaves.has(path) ? toTagValue(leaves.get(path), path, tagMap[id].type) : null;
+                const newEvent = event && raw !== null && object.reported.get(id) !== raw;
+                object.reported.set(id, raw);
+                const time = event ? _eventTime(siblingOf(leaves, path, 't'), report.time, now) : now;
+                if (now - time > HISTORY_AGE) {
+                    await _saveOldEvent(tagMap[id], leaves, quality, time);
+                } else {
+                    live.push([id, time, newEvent]);
+                }
+            }
+            if (live.length) {
+                leaves.forEach((leaf, path) => object.leaves.set(path, leaf));
+                for (const [id, time, newEvent] of live) {
+                    _saveDaq(await _updateTags(object, [id], time, null, { exactTime: time !== now, newEvent }));
+                }
+            }
+        }
+        if (block.buffered && report.entryId) {
+            lastEntries.set(block.key, report.entryId);
+        }
+        lastTimestampValue = now;
+        _emitValues();
+    }
+
+    /**
+     * Time of the event given by the device, if its clock can be trusted
+     */
+    function _eventTime(leaf, entryTime, now) {
+        const time = leaf && leaf.type === 'utc-time' && !(leaf.value.quality & (TimeQuality.clockFailure | TimeQuality.notSynchronized))
+            ? leaf.value.time : null;
+        const value = time || (leaf ? now : entryTime) || now;
+        return Math.min(value, now);
+    }
+
+    /**
+     * Event buffered by the device while offline: saved if the tag records its changes, the current value stays
+     */
+    async function _saveOldEvent(tag, leaves, quality, time) {
+        const { path } = tag.target;
+        const daq = data.tags[tag.id].daq;
+        const leaf = leaves.get(path);
+        const raw = leaf ? toTagValue(leaf, path, tag.type) : null;
+        const invalid = !_getOptions().keepInvalid && quality && validityOf(quality.value) === 'invalid';
+        if (raw !== null && !invalid && daq && daq.enabled && daq.changed) {
+            _saveDaq({ [tag.id]: await _composeEntry(tag, raw, null, time, true) });
+        }
+    }
+
+    function _saveDaq(changed) {
+        if (self.addDaq && !utils.isEmptyObject(changed)) {
+            self.addDaq(changed, data.name, data.id);
+        }
+    }
+
+    function _clearVarsValue() {
+        for (const id in varsValue) {
+            varsValue[id].value = null;
+            varsValue[id].rawValue = null;
+        }
+        _emitValues();
+    }
+
+    function _emitValues() {
+        events.emit('device-value:changed', { id: data.id, values: varsValue });
+    }
+
+    function _emitStatus(status) {
+        lastStatus = status;
+        events.emit('device-status:changed', { id: data.id, status });
+    }
+}
+
+module.exports = {
+    init: function () { },
+    create: function (data, logger, events, manager, runtime) {
+        return new Iec61850Client(data, logger, events, runtime);
+    },
+    _test: { parseAddress, toAddress, parseReport, toTagValue }
+};

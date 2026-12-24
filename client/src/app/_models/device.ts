@@ -42,7 +42,7 @@ export class Device {
         id: 'Device id, GUID',
         name: 'Device name',
         enabled: 'Enabled',
-        type: 'Device Type: FuxaServer | SiemensS7 | OPCUA | BACnet | ModbusRTU | ModbusTCP | WebAPI | MQTTclient | internal | EthernetIP | GenericEthernetIP | ADSclient | Gpio | WebCam | MELSEC | REDIS | SNMP',
+        type: 'Device Type: FuxaServer | SiemensS7 | OPCUA | BACnet | ModbusRTU | ModbusTCP | WebAPI | MQTTclient | internal | EthernetIP | GenericEthernetIP | ADSclient | Gpio | WebCam | MELSEC | REDIS | SNMP | IEC61850',
         polling: 'Polling interval in millisec., check changed value after ask value, by OPCUA there is a monitor',
         property: 'Connection property depending of type',
         tags: 'Tags list of Tag',
@@ -269,7 +269,7 @@ export class DeviceNetProperty {
     stopbits: string;
     /** Serial parity used for Modbus RTU connection */
     parity: string;
-    /** Options settings used for Modbus tockenized frame, redis for field, SNMP for SnmpOptions */
+    /** Options settings used for Modbus tockenized frame, redis for field, SNMP for SnmpOptions, IEC61850 for Iec61850Options */
     options: string;
     /** Method flag used for WebAPI (GET/POST) */
     method: string;
@@ -358,7 +358,8 @@ export enum DeviceType {
     WebCam = 'WebCam',
     MELSEC = 'MELSEC',
     REDIS = 'REDIS',
-    SNMP = 'SNMP'
+    SNMP = 'SNMP',
+    IEC61850 = 'IEC61850'
     // Template: 'template'
 }
 
@@ -530,6 +531,21 @@ export class SnmpOptions {
     /** Receive the traps/informs sent by the agent, with the same credentials of the session */
     trapsEnabled = false;
     trapPort = 162;
+}
+
+export enum Iec61850TagType {
+    Boolean = 'Boolean',
+    Number = 'Number',
+    String = 'String'
+}
+
+export class Iec61850Options {
+    /** Request timeout in millisec. */
+    timeout = 5000;
+    /** Report control blocks to enable: '*' for a free one of each group, or a list of references. Empty: polling only */
+    reports = '';
+    /** Keep the values that the device marks as invalid */
+    keepInvalid = false;
 }
 
 export enum ModbusOptionType {

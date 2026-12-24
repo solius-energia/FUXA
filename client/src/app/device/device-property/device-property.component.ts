@@ -7,7 +7,7 @@ import { TranslateService } from '@ngx-translate/core';
 import { EndPointSettings, HmiService } from '../../_services/hmi.service';
 import { AppService } from '../../_services/app.service';
 import { ProjectService } from '../../_services/project.service';
-import { DeviceType, DeviceSecurity, MessageSecurityMode, SecurityPolicy, ModbusOptionType, ModbusReuseModeType, RedisReadModeType, RedisOptions, SnmpOptions, SnmpVersion, SnmpTransport, SnmpSecurityLevel, SnmpAuthProtocol, SnmpPrivProtocol, EthernetIPModule, ETHERNETIPMODULE_PREFIX } from './../../_models/device';
+import { DeviceType, DeviceSecurity, MessageSecurityMode, SecurityPolicy, ModbusOptionType, ModbusReuseModeType, RedisReadModeType, RedisOptions, SnmpOptions, Iec61850Options, SnmpVersion, SnmpTransport, SnmpSecurityLevel, SnmpAuthProtocol, SnmpPrivProtocol, EthernetIPModule, ETHERNETIPMODULE_PREFIX } from './../../_models/device';
 import { Utils } from '../../_helpers/utils';
 import { DeviceEnipmoduleComponent } from '../device-enipmodule/device-enipmodule.component';
 import { ConfirmDialogComponent } from '../../gui-helpers/confirm-dialog/confirm-dialog.component';
@@ -98,6 +98,7 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 	snmpSecurityLevelAuthPriv = SnmpSecurityLevel.authPriv;
 	snmpAuthProtocolType = SnmpAuthProtocol;
 	snmpPrivProtocolType = SnmpPrivProtocol;
+	iec61850Options = new Iec61850Options();
 	showPrivKey: boolean;
 	result = '';
 	private subscriptionDeviceProperty: Subscription;
@@ -289,6 +290,9 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 		if (this.data.device.type === DeviceType.SNMP) {
 			this.data.device.property.options = this.snmpOptions;
 		}
+		if (this.data.device.type === DeviceType.IEC61850) {
+			this.data.device.property.options = this.iec61850Options;
+		}
 	}
 
 	/**
@@ -365,6 +369,10 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 		}
 		if (this.data.device.type === DeviceType.SNMP) {
 			this.loadSnmpOptions();
+		}
+		if (this.data.device.type === DeviceType.IEC61850) {
+			const opts = this.data.device.property?.options;
+			this.iec61850Options = Object.assign(new Iec61850Options(), opts && typeof opts === 'object' ? opts : {});
 		}
 		this.ensureGenericEthernetIPConfig();
 	}

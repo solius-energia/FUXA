@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { MatDialog as MatDialog } from '@angular/material/dialog';
-import { Device, EnipTagDataSourceType, TAG_PREFIX, Tag, ServerTagType } from '../../_models/device';
+import { Device, DeviceType, EnipTagDataSourceType, TAG_PREFIX, Tag, ServerTagType } from '../../_models/device';
 import { Utils } from '../../_helpers/utils';
 import { TagPropertyEditS7Component } from './tag-property-edit-s7/tag-property-edit-s7.component';
 import { Observable, map } from 'rxjs';
@@ -279,8 +279,9 @@ export class TagPropertyService {
             map(result => {
                 result?.nodes.forEach((n: Node) => {
                     let tag = new Tag(Utils.getGUID(TAG_PREFIX));
-                    tag.name = n.text;
-                    tag.label = n.text;
+                    // the last name of an IEC 61850 reference (f, stVal, general) does not tell what it is
+                    tag.name = device.type === DeviceType.IEC61850 ? n.id.replace(/^[^/]*\/|\[..\]$/g, '') : n.text;
+                    tag.label = tag.name;
                     tag.type = n.type;
                     tag.address = n.id;
                     this.checkToAdd(tag, result.device);

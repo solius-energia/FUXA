@@ -661,6 +661,32 @@
                         </div>
                     </div>
                 </div>
+                <div *ngSwitchCase="deviceType.IEC61850">
+                    <div class="mb10 block">
+                        <div class="my-form-field inbk">
+                            <span>{{'device.property-iec61850-address' | translate}}</span>
+                            <input [(ngModel)]="data.device.property.address" placeholder="192.168.1.10:102"
+                                style="width: 250px" type="text" (click)="onAddressChanged()">
+                        </div>
+                        <div class="my-form-field inbk ml10">
+                            <span>{{'device.property-iec61850-timeout' | translate}}</span>
+                            <input numberOnly [(ngModel)]="iec61850Options.timeout" style="width: 120px" type="text">
+                        </div>
+                    </div>
+                    <div class="mb10 block">
+                        <div class="my-form-field inbk">
+                            <span>{{'device.property-iec61850-reports' | translate}}</span>
+                            <input [(ngModel)]="iec61850Options.reports" style="width: 385px" type="text"
+                                placeholder="IED1PROT/LLN0.brcbEvents01" [matTooltip]="'device.property-iec61850-reports-info' | translate">
+                        </div>
+                    </div>
+                    <div class="mb10 block">
+                        <div class="my-form-field inbk tac">
+                            <span>{{'device.property-iec61850-keep-invalid' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="iec61850Options.keepInvalid"></mat-slide-toggle>
+                        </div>
+                    </div>
+                </div>
                 <div *ngSwitchCase="deviceType.SNMP">
                     <div class="mb10 block">
                         <div class="my-form-field inbk">

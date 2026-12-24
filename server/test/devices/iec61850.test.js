@@ -1,0 +1,422 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const EventEmitter = require('node:events');
+const net = require('node:net');
+const driver = require('../../runtime/devices/iec61850');
+const { MmsClient, _test: ber } = require('../../runtime/devices/iec61850/mms');
+
+const { tlv, berInteger, parse, encodeData, decodeData } = ber;
+const { parseAddress, toAddress, parseReport, toTagValue } = driver._test;
+
+const text = value => Buffer.from(value, 'latin1');
+const bits = value => ({ type: 'bit-string', value: [...value].map(Number) });
+const GOOD = bits('0000000000000');
+const INVALID = bits('0100000000000');
+
+const float = value => {
+    const buffer = Buffer.alloc(5);
+    buffer[0] = 8;
+    buffer.writeFloatBE(value, 1);
+    return { raw: tlv(0x87, buffer) };
+};
+const utcTime = (ms, quality = 0x0a) => {
+    const buffer = Buffer.alloc(8);
+    buffer.writeUInt32BE(Math.floor(ms / 1000), 0);
+    buffer.writeUIntBE(Math.round((ms % 1000) / 1000 * 0x1000000), 4, 3);
+    buffer[7] = quality;
+    return { raw: tlv(0x91, buffer) };
+};
+const encode = data => Array.isArray(data) ? tlv(0xa2, ...data.map(encode)) : data.raw || encodeData(data);
+
+const T = { bool: [0x83], bits: size => [0x84, berInteger(-size)], uint: [0x86, [32]], text: [0x8a, berInteger(-129)], octets: [0x89, [8]], time: [0x91],
+    float: [0xa7, tlv(0x02, [32]), tlv(0x02, [8])] };
+const typeOf = spec => Array.isArray(spec) ? tlv(...spec)
+    : tlv(0xa2, tlv(0xa1, ...Object.entries(spec).map(([name, item]) => tlv(0x30, tlv(0x80, text(name)), tlv(0xa1, typeOf(item))))));
+
+const BLOCK_TYPE = { RptID: T.text, RptEna: T.bool, DatSet: T.text, OptFlds: T.bits(10), EntryID: T.octets, ResvTms: T.uint };
+
+/**
+ * MMS server with a small protection relay model, it records what is written
+ */
+class FakeRelay {
+    constructor() {
+        this.sockets = new Set();
+        this.requests = [];
+        this.writes = [];
+        this.maxItems = Infinity;
+        this.silent = false;
+        const eventTime = utcTime(Date.now());
+        this.types = {
+            'MMXU1$MX$TotW': { mag: { f: T.float }, q: T.bits(13), t: T.time },
+            'XCBR1$ST$Pos': { stVal: T.bits(2), q: T.bits(13), t: T.time },
+            'PDOP1$ST$Op': { general: T.bool, q: T.bits(13), t: T.time },
+            'LLN0$BR$brcbEv01': BLOCK_TYPE, 'LLN0$BR$brcbEv02': BLOCK_TYPE
+        };
+        const block = (id, enabled) => ({ RptID: { type: 'visible-string', value: id }, RptEna: { type: 'boolean', value: enabled },
+            DatSet: { type: 'visible-string', value: 'IED1PROT/LLN0$dsEv' }, OptFlds: bits('0000000000'),
+            EntryID: { type: 'octet-string', value: Buffer.alloc(8) }, ResvTms: { type: 'unsigned', value: 0 } });
+        this.values = {
+            'MMXU1$MX$TotW': [[float(-123.4)], GOOD, eventTime],
+            'XCBR1$ST$Pos': [bits('10'), GOOD, eventTime],
+            'PDOP1$ST$Op': [{ type: 'boolean', value: false }, GOOD, eventTime]
+        };
+        this.blocks = { 'LLN0$BR$brcbEv01': block('ev01', true), 'LLN0$BR$brcbEv02': block('ev02', false) };
+        this.server = net.createServer(socket => this._onSocket(socket));
+    }
+
+    listen() {
+        return new Promise(resolve => this.server.listen(0, '127.0.0.1', () => {
+            this.port = this.server.address().port;
+            resolve();
+        }));
+    }
+
+    dropAll() {
+        this.sockets.forEach(socket => socket.destroy());
+    }
+
+    close() {
+        this.dropAll();
+        return new Promise(resolve => this.server.close(resolve));
+    }
+
+    _onSocket(socket) {
+        this.sockets.add(socket);
+        let received = Buffer.alloc(0);
+        let segments = [];
+        socket.on('error', () => { });
+        socket.on('close', () => this.sockets.delete(socket));
+        socket.on('data', chunk => {
+            received = Buffer.concat([received, chunk]);
+            while (received.length >= 4 && received.length >= received.readUInt16BE(2)) {
+                const size = received.readUInt16BE(2);
+                const tpdu = received.subarray(4, size);
+                received = received.subarray(size);
+                if (tpdu[1] === 0xe0) {
+                    this._sendTpkt(socket, Buffer.from([9, 0xd0, 0, 1, 0, 2, 0, 0xc0, 1, 0x07]));      // TPDU of 128 bytes
+                } else {
+                    segments.push(tpdu.subarray(3));
+                    if (tpdu[2] & 0x80) {
+                        const data = Buffer.concat(segments);
+                        segments = [];
+                        this._onSession(socket, data);
+                    }
+                }
+            }
+        });
+    }
+
+    _sendTpkt(socket, payload) {
+        socket.write(Buffer.concat([Buffer.from([3, 0, (payload.length + 4) >> 8, (payload.length + 4) & 0xff]), payload]));
+    }
+
+    _sendData(socket, data) {
+        for (let offset = 0; offset < data.length; offset += 125) {
+            this._sendTpkt(socket, Buffer.concat([Buffer.from([2, 0xf0, offset + 125 >= data.length ? 0x80 : 0]), data.subarray(offset, offset + 125)]));
+        }
+    }
+
+    _onSession(socket, data) {
+        if (data[0] === 0x0d) {
+            const initiate = tlv(0xa9, tlv(0x80, berInteger(8000)), tlv(0x81, [1]), tlv(0x82, [1]));
+            const aare = tlv(0x61, tlv(0xa1, tlv(0x06, [0x28, 0xca, 0x22, 0x02, 0x03])), tlv(0xa2, tlv(0x02, [this.refuse ? 1 : 0])),
+                tlv(0xa3, tlv(0xa1, tlv(0x02, [0]))), tlv(0xbe, tlv(0x28, tlv(0x06, [0x51, 0x01]), tlv(0x02, [3]), tlv(0xa0, initiate))));
+            const user = tlv(0x31, tlv(0xa0, tlv(0x80, [1])), tlv(0xa2, tlv(0x61, tlv(0x30, tlv(0x02, [1]), tlv(0xa0, aare)))));
+            return this._sendData(socket, Buffer.concat([Buffer.from([0x0e, user.length + 2, 0xc1, user.length]), user]));
+        }
+        const pdu = parse(parse(parse(parse(data.subarray(4))[0].content)[0].content)[1].content)[0];
+        if (pdu.tag === 0x8b) {
+            return this._sendMms(socket, tlv(0x8c));
+        }
+        if (this.silent) {
+            return;
+        }
+        const [invoke, service] = parse(pdu.content);
+        const response = this._service(service);
+        this._sendMms(socket, response ? tlv(0xa1, tlv(0x02, invoke.content), response)
+            : tlv(0xa2, tlv(0x80, invoke.content), tlv(0xa2, tlv(0xa0, tlv(0x87, [2])))));
+    }
+
+    _sendMms(socket, pdu) {
+        this._sendData(socket, Buffer.concat([Buffer.from([1, 0, 1, 0]), tlv(0x61, tlv(0x30, tlv(0x02, [3]), tlv(0xa0, pdu)))]));
+    }
+
+    _names() {
+        const names = new Set();
+        const add = (path, spec) => {
+            path.split('$').forEach((_, index, all) => names.add(all.slice(0, index + 1).join('$')));
+            if (!Array.isArray(spec)) {
+                Object.entries(spec).forEach(([name, item]) => add(`${path}$${name}`, item));
+            }
+        };
+        Object.entries(this.types).forEach(([path, spec]) => add(path, spec));
+        return [...names].sort();
+    }
+
+    _service({ tag, content }) {
+        const item = specification => parse(specification.content)[1].content.toString('latin1');
+        const list = variables => parse(variables.content).map(variable => item(parse(parse(variable.content)[0].content)[0]));
+        const fields = parse(content);
+        if (tag === 0xa1) {
+            const after = fields[2] ? fields[2].content.toString('latin1') : '';
+            const all = parse(fields[0].content)[0].content[0] === 9 ? ['IED1PROT'] : this._names();
+            const left = all.filter(name => name > after);
+            const page = left.slice(0, 7);
+            return tlv(0xa1, tlv(0xa0, ...page.map(name => tlv(0x1a, text(name)))), tlv(0x81, [left.length > page.length ? 0xff : 0]));
+        }
+        if (tag === 0xac) {
+            return tlv(0xac, tlv(0x80, [0]), tlv(0xa1, ...['PDOP1$ST$Op', 'XCBR1$ST$Pos'].map(name =>
+                tlv(0x30, tlv(0xa0, tlv(0xa1, tlv(0x1a, text('IED1PROT')), tlv(0x1a, text(name))))))));
+        }
+        if (tag === 0xa6) {
+            const spec = this.types[item(parse(fields[0].content)[0])];
+            return spec && tlv(0xa6, tlv(0x80, [0]), tlv(0xa2, typeOf(spec)));
+        }
+        if (tag === 0xa4) {
+            const names = list(parse(fields[0].content)[0]);
+            this.requests.push(names);
+            return names.length <= this.maxItems && tlv(0xa4, tlv(0xa1, ...names.map(name => {
+                const value = this.values[name] || (this.blocks[name] && Object.values(this.blocks[name]));
+                return value ? encode(value) : tlv(0x80, [10]);
+            })));
+        }
+        if (tag === 0xa5) {
+            const [name] = list(fields[0]);
+            const { type, value } = decodeData(parse(fields[1].content)[0]);
+            this.writes.push([name, value]);
+            const [, block, field] = /^(.*)\$([^$]+)$/.exec(name);
+            this.blocks[block][field] = { type, value };
+            return tlv(0xa5, tlv(0x81));
+        }
+        return null;
+    }
+
+    /** Report with time, reason, overflow and entry id: entries as [index, value] */
+    sendReport(id, entries, { entry = 1, time = Date.now(), reason = '010000' } = {}) {
+        const day = Math.floor((time - Date.UTC(1984, 0, 1)) / 86400000);
+        const entryTime = Buffer.alloc(6);
+        entryTime.writeUInt32BE(time % 86400000, 0);
+        entryTime.writeUInt16BE(day, 4);
+        const indexes = entries.map(([index]) => index);
+        const results = [{ type: 'visible-string', value: id }, bits('0011001100'.replace(/^(..)1/, '$11')), { raw: tlv(0x8c, entryTime) },
+            { type: 'boolean', value: false }, { type: 'octet-string', value: Buffer.from([0, 0, 0, 0, 0, 0, 0, entry]) },
+            bits([0, 1].map(index => indexes.includes(index) ? '1' : '0').join('')), ...entries.map(([, value]) => value), ...entries.map(() => bits(reason))];
+        this.sockets.forEach(socket => this._sendMms(socket, tlv(0xa3, tlv(0xa0, tlv(0xa1, tlv(0x80, text('RPT'))), tlv(0xa0, ...results.map(encode))))));
+    }
+}
+
+describe('IEC 61850 driver', () => {
+    let relay, devices, warnings, saved;
+
+    const TAGS = {
+        power: ['MMXU1.TotW.mag.f[MX]', 'Number'],
+        quality: ['MMXU1.TotW.q[MX]', 'String'],
+        position: ['XCBR1.Pos.stVal[ST]', 'Number'],
+        trip: ['PDOP1.Op.general[ST]', 'Boolean']
+    };
+
+    beforeEach(async () => {
+        devices = [];
+        warnings = [];
+        saved = [];
+        relay = new FakeRelay();
+        await relay.listen();
+    });
+
+    afterEach(async () => {
+        relay.silent = false;
+        await Promise.all(devices.map(device => device.disconnect()));
+        await relay.close();
+    });
+
+    async function open(options = {}, tags = TAGS) {
+        const data = {
+            id: 'relay', name: 'relay', property: { address: `127.0.0.1:${relay.port}`, options: { timeout: 500, ...options } },
+            tags: Object.fromEntries(Object.entries(tags).map(([id, [address, type]]) =>
+                [id, { id, name: id, address: 'IED1PROT/' + address, type, daq: { enabled: true, changed: true, interval: 0 } }]))
+        };
+        const logger = { info: () => { }, warn: message => warnings.push(message), error: () => { } };
+        const device = driver.create(data, logger, new EventEmitter(), null, {});
+        device.load(data);
+        device.bindAddDaq(values => Object.values(values).forEach(({ id, value, timestamp, exactTime }) => saved.push({ id, value, timestamp, exactTime })));
+        devices.push(device);
+        await device.connect();
+        await until(() => device.getValue('trip') || !tags.trip);
+        return device;
+    }
+
+    async function until(condition) {
+        for (let attempt = 0; attempt < 200; attempt++) {
+            if (condition()) {
+                return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.fail('condition not reached');
+    }
+
+    const value = (device, id) => device.getValue(id)?.value;
+
+    it('converts the tag address to the MMS name and back', () => {
+        const address = 'IED1PROT/MMXU1.A.phsA.cVal.mag.f[MX]';
+        const target = parseAddress(address);
+        assert.deepEqual(target, { domain: 'IED1PROT', object: 'MMXU1$MX$A', path: 'MMXU1$MX$A$phsA$cVal$mag$f' });
+        assert.equal(toAddress(target.domain, target.path), address);
+        assert.equal(parseAddress('IED1PROT/MMXU1.A'), null);
+    });
+
+    it('encodes integers and decodes the data types', () => {
+        for (const number of [0, 127, 128, -1, -128, -129, 65000, 2147483647]) {
+            assert.equal(ber.readInteger(berInteger(number)), number);
+        }
+        assert.equal(toTagValue({ type: 'bit-string', value: [1, 0] }, 'XCBR1$ST$Pos$stVal', 'Number'), 2);
+        assert.equal(toTagValue({ type: 'bit-string', value: [0, 1, 0] }, 'XCBR1$ST$Pos$q', 'String'), 'invalid');
+        assert.equal(toTagValue({ type: 'float', value: NaN }, 'MMXU1$MX$TotW$mag$f', 'Number'), null);
+        assert.throws(() => parse(Buffer.from([0x30, 5, 1])), /truncated/);
+        assert.throws(() => parseReport([{ value: 'id' }]), /truncated/);
+    });
+
+    it('reads each data object once, with the values of all its tags', async () => {
+        const device = await open();
+        assert.equal(value(device, 'power'), -123.4);
+        assert.equal(value(device, 'quality'), 'good');
+        assert.equal(value(device, 'position'), 2);
+        assert.equal(value(device, 'trip'), false);
+        assert.deepEqual(relay.requests, [['MMXU1$MX$TotW', 'XCBR1$ST$Pos', 'PDOP1$ST$Op']]);
+    });
+
+    it('has no value while the quality is invalid, unless configured', async () => {
+        relay.values['MMXU1$MX$TotW'][1] = INVALID;
+        assert.equal(value(await open(), 'power'), null);
+        assert.equal(value(await open({ keepInvalid: true }), 'power'), -123.4);
+    });
+
+    it('keeps the other tags when one does not exist on the device', async () => {
+        const device = await open({}, { ...TAGS, missing: ['MMXU9.TotW.mag.f[MX]', 'Number'] });
+        assert.equal(value(device, 'missing'), null);
+        assert.equal(value(device, 'position'), 2);
+        await device.polling();
+        assert.equal(warnings.filter(message => message.includes('MMXU9')).length, 1);
+    });
+
+    it('reads less at a time when the device refuses the request', async () => {
+        relay.maxItems = 1;
+        const device = await open();
+        await until(() => value(device, 'trip') === false);
+        assert.equal(value(device, 'power'), -123.4);
+    });
+
+    it('never writes without reports and refuses to set a value', async () => {
+        const device = await open();
+        assert.equal(await device.setValue('position', 1), false);
+        await device.disconnect();
+        assert.deepEqual(relay.writes, []);
+    });
+
+    it('takes a free report block, not the one in use by another client', async () => {
+        const device = await open({ reports: '*' });
+        assert.ok(relay.writes.length > 0);
+        assert.ok(relay.writes.every(([name]) => name.startsWith('LLN0$BR$brcbEv02$')));
+        assert.deepEqual(relay.writes.at(-1), ['LLN0$BR$brcbEv02$RptEna', true]);
+        await device.disconnect();
+        assert.deepEqual(relay.writes.at(-1), ['LLN0$BR$brcbEv02$RptEna', false]);
+    });
+
+    it('only polls when the configured block is in use', async () => {
+        const device = await open({ reports: 'IED1PROT/LLN0.brcbEv01' });
+        assert.deepEqual(relay.writes, []);
+        assert.equal(value(device, 'position'), 2);
+        assert.ok(warnings.some(message => message.includes('in use by another client')));
+    });
+
+    it('saves the events with the time of the device', async () => {
+        const device = await open({ reports: '*' });
+        saved.length = 0;
+        const time = Date.now() - 2000;
+        relay.sendReport('ev02', [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(time)]]]);
+        relay.sendReport('ev02', [[0, [{ type: 'boolean', value: false }, GOOD, utcTime(time + 15)]], [1, [bits('01'), GOOD, utcTime(time + 40)]]], { entry: 2 });
+        await until(() => value(device, 'position') === 1);
+        assert.deepEqual(saved, [
+            { id: 'trip', value: true, timestamp: time, exactTime: true },
+            { id: 'trip', value: false, timestamp: time + 15, exactTime: true },
+            { id: 'position', value: 1, timestamp: time + 40, exactTime: true }
+        ]);
+    });
+
+    it('saves the time of the event when a poll sees the change first', async () => {
+        const device = await open({ reports: '*' });
+        const time = Date.now() - 100;
+        relay.values['PDOP1$ST$Op'] = [{ type: 'boolean', value: true }, GOOD, utcTime(time)];
+        await device.polling();
+        assert.equal(value(device, 'trip'), true);
+        saved.length = 0;
+        for (const entry of [2, 3]) {       // the same event again is not saved twice
+            relay.sendReport('ev02', [[0, relay.values['PDOP1$ST$Op']]], { entry });
+        }
+        relay.sendReport('ev02', [[1, [bits('01'), GOOD, utcTime(time)]]], { entry: 4 });
+        await until(() => value(device, 'position') === 1);
+        assert.deepEqual(saved.filter(({ id }) => id === 'trip'), [{ id: 'trip', value: true, timestamp: time, exactTime: true }]);
+    });
+
+    it('does not trust the time of a device without synchronism', async () => {
+        const device = await open({ reports: '*' });
+        saved.length = 0;
+        const start = Date.now();
+        relay.sendReport('ev02', [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(start - 5000, 0x2a)]]]);
+        await until(() => value(device, 'trip') === true);
+        assert.ok(saved[0].timestamp >= start);
+    });
+
+    it('resumes the buffered events after a lost connection, only in the history', async () => {
+        const device = await open({ reports: '*' });
+        relay.sendReport('ev02', [[1, [bits('10'), GOOD, utcTime(Date.now())]]], { entry: 9 });
+        await until(() => device.lastReadTimestamp() && relay.writes.length);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        relay.dropAll();
+        await until(() => !device.isConnected());
+        await until(() => value(device, 'position') === null);
+        relay.blocks['LLN0$BR$brcbEv02'].RptEna.value = false;
+        relay.blocks['LLN0$BR$brcbEv02'].ResvTms.value = 30;        // still reserved for this client
+        relay.writes.length = 0;
+        await device.connect();
+        await until(() => value(device, 'trip') === false);
+        assert.deepEqual(relay.writes.find(([name]) => name.endsWith('EntryID'))[1], Buffer.from([0, 0, 0, 0, 0, 0, 0, 9]));
+        saved.length = 0;
+        const time = Date.now() - 600000;
+        relay.sendReport('ev02', [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(time)]]], { entry: 10 });
+        await until(() => saved.length);
+        assert.deepEqual(saved, [{ id: 'trip', value: true, timestamp: time, exactTime: true }]);
+        assert.equal(value(device, 'trip'), false);
+    });
+
+    it('closes the connection when the device stops answering', async () => {
+        const device = await open();
+        relay.silent = true;
+        await device.polling();
+        assert.equal(device.isConnected(), false);
+        assert.equal(device.getStatus(), 'connect-error');
+        await until(() => value(device, 'position') === null);
+        relay.silent = false;
+        await device.connect();
+        await until(() => value(device, 'position') === 2);
+    });
+
+    it('reports a refused association', async () => {
+        relay.refuse = true;
+        const client = new MmsClient({ host: '127.0.0.1', port: relay.port, timeout: 500 });
+        await assert.rejects(client.connect(), /refused/);
+    });
+
+    it('browses the model down to the tag address', async () => {
+        const device = await open();
+        const step = async (node, name) => (await device.browse(node)).find(item => item.name === name);
+        let node = await step(null, 'IED1PROT');
+        assert.deepEqual((await device.browse(node)).map(item => item.name), ['LLN0', 'MMXU1', 'PDOP1', 'XCBR1']);
+        assert.deepEqual(await device.browse({ id: 'IED1PROT/LLN0' }), []);     // report control blocks are not data
+        for (const name of ['MMXU1', 'MX', 'TotW', 'mag', 'f']) {
+            node = await step(node, name);
+        }
+        assert.deepEqual(node, { id: 'IED1PROT/MMXU1.TotW.mag.f[MX]', name: 'f', class: 2, type: 'Number' });
+    });
+});

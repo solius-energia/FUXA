@@ -308,6 +308,11 @@
                             <mat-slide-toggle color="primary"
                                 [(ngModel)]="data.device.property.forceFC16"></mat-slide-toggle>
                         </div>
+                        <div class="my-form-field inbk" style="width: 200px; margin-left: 15px; text-align: center;">
+                            <span>{{'device.property-read-only' | translate}}</span>
+                            <mat-slide-toggle color="primary"
+                                [(ngModel)]="data.device.property.readOnly"></mat-slide-toggle>
+                        </div>
                     </div>
                 </div>
                 <div *ngSwitchCase="deviceType.WebAPI">

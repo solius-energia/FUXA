@@ -351,6 +351,10 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
      */
     this.setValue = async function (sigid, value) {
         if (data.tags[sigid]) {
+            if (data.property?.readOnly) {
+                logger.warn(`'${data.name}' is read only, setValue(${sigid}) ignored`);
+                return false;
+            }
             var memaddr = data.tags[sigid].memaddress;
             var offset = parseInt(data.tags[sigid].address) - 1;   // because settings address from 1 to 65536 but communication start from 0
             value = await deviceUtils.tagRawCalculator(value, data.tags[sigid]);

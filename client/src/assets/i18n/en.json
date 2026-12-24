@@ -1121,6 +1121,7 @@
     "device.manage-templates-title": "Remove templates",
     "device.template-device": "Template name",
     "device.template-tags": "Template name",
+    "device.property-read-only": "Read only",
     "device.property-socket-reuse": "Socket Reuse",
     "device.property-melsec-target": "Address (IP[:port])",
     "device.property-melsec-frame": "MC frame",

@@ -9,7 +9,7 @@ const driver = require('../../runtime/devices/modbus');
 
 describe('Modbus polling blocks', () => {
     const noop = () => { };
-    let server, port, requests, broken, sandbox, devices;
+    let server, port, requests, writes, broken, sandbox, devices;
 
     const freePort = () => new Promise(resolve => {
         const probe = net.createServer().listen(0, '127.0.0.1', () => {
@@ -23,6 +23,7 @@ describe('Modbus polling blocks', () => {
         sandbox = sinon.createSandbox();
         sandbox.stub(console, 'error');
         requests = [];
+        writes = [];
         broken = null;
         devices = [];
         const read = (start, size, unit) => {
@@ -34,7 +35,8 @@ describe('Modbus polling blocks', () => {
         };
         server = new ModbusRTU.ServerTCP({
             getHoldingRegister: (start, unit) => read(start, 1, unit)[0],
-            getMultipleHoldingRegisters: read
+            getMultipleHoldingRegisters: read,
+            setRegister: (address, value) => { writes.push([address, value]); }
         }, { host: '127.0.0.1', port, unitID: 255 });
         server.on('socketError', noop);
         await new Promise(resolve => server.on('initialized', resolve));
@@ -169,5 +171,16 @@ describe('Modbus polling blocks', () => {
             sockets.forEach(socket => socket.destroy());
             await new Promise(resolve => silent.close(resolve));
         }
+    });
+
+    it('never writes to a read only device', async () => {
+        const blocked = await open([tag(10)], { readOnly: true });
+        const free = await open([tag(10)]);
+        assert.equal(await blocked.setValue('t10', 7), false);
+        assert.deepEqual(writes, []);
+        await blocked.polling();
+        assert.equal(value(blocked, 10), 10);
+        await free.setValue('t10', 7);
+        assert.deepEqual(writes, [[10, 7]]);
     });
 });

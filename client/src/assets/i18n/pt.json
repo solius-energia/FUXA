@@ -1120,6 +1120,7 @@
     "device.manage-templates-title": "Remover modelos",
     "device.template-device": "Nome do modelo",
     "device.template-tags": "Nome do modelo",
+    "device.property-read-only": "Somente leitura",
     "device.property-socket-reuse": "Reutilização de soquete",
     "device.property-melsec-target": "Endereço (IP[:porta])",
     "device.property-melsec-ascii": "ASCII",

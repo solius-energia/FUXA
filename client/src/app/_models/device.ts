@@ -283,6 +283,8 @@ export class DeviceNetProperty {
     socketReuse?: string;
     /** Force FC16 for Modbus RTU/TCP write operations */
     forceFC16?: boolean;
+    /** Modbus: refuse every write to the device */
+    readOnly?: boolean;
     /** S7 driver backend: 'snap7' (native, default) or 'nodes7' (pure JS) */
     driver?: string;
     /** S7 nodes7: local TSAP (hex, e.g. 0x0100) */

@@ -383,6 +383,18 @@ describe('IEC 61850 driver', () => {
         assert.ok(saved[0].timestamp >= start);
     });
 
+    it('keeps the time of the device when its clock is a little ahead', async () => {
+        const device = await open({ reports: '*' });
+        saved.length = 0;
+        const time = Date.now() + 3000;
+        relay.sendReport('ev02', [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(time)]]]);
+        await until(() => value(device, 'trip') === true);
+        assert.deepEqual(saved, [{ id: 'trip', value: true, timestamp: time, exactTime: true }]);
+        relay.sendReport('ev02', [[0, [{ type: 'boolean', value: false }, GOOD, utcTime(time + 3600000)]]], { entry: 2 });
+        await until(() => value(device, 'trip') === false);
+        assert.ok(saved[1].timestamp <= Date.now() && !saved[1].exactTime);
+    });
+
     it('resumes the buffered events after a lost connection, only in the history', async () => {
         const device = await open({ reports: '*' });
         relay.sendReport('ev02', [[1, [bits('10'), GOOD, utcTime(Date.now())]]], { entry: 9 });

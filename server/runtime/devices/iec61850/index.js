@@ -21,6 +21,7 @@ const REPORT_REGEX = /^([^/\s]+)\/([^.$\s]+)[.$](?:(?:BR|RP)[.$])?([^.$\s]+)$/;
 const HIDDEN_CONSTRAINTS = new Set(['BR', 'RP', 'LG', 'GO', 'GS', 'MS', 'US', 'CO']);     // control blocks and controls
 const READ_CHUNK = 10;                  // data objects per read request
 const HISTORY_AGE = 30000;              // older report entries (buffered while offline) go to the history only
+const CLOCK_AHEAD = 60000;              // a device clock ahead of this server is trusted up to this difference
 const CLOSE_TIMEOUT = 2000;
 const OWN_PREFIX = 'FUXA_';             // report id and data sets created by this driver
 const RESERVE_TIME = 60;                // seconds a device keeps the block for this client after a lost connection
@@ -846,7 +847,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         const time = leaf && leaf.type === 'utc-time' && !(leaf.value.quality & (TimeQuality.clockFailure | TimeQuality.notSynchronized))
             ? leaf.value.time : null;
         const value = time || (leaf ? now : entryTime) || now;
-        return Math.min(value, now);
+        return value - now > CLOCK_AHEAD ? now : value;
     }
 
     /**

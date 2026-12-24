@@ -80,7 +80,7 @@ describe('Disabled HMI control markup', function () {
         const project = projectModule.exports;
         const runtime = {
             checkPermission: (permission, item) => permission === 'admin' ? { show: true, enabled: true } : { show: Boolean(item), enabled: false },
-            scriptsMgr: { isAuthorised: () => false }
+            scriptsMgr: { isSavedScriptAuthorised: () => false }
         };
         await project.init({}, { info() {}, error(error) { throw new Error(error); } }, runtime);
         await project.load();

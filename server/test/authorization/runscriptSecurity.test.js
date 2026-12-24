@@ -108,6 +108,7 @@ describe('Security - runscript authorization target binding', () => {
                 project: {},
                 logger: makeLogger(),
                 scriptsMgr: {
+                    whenLoaded: async () => {},
                     isAuthorised: () => {
                         calls.authorised += 1;
                         return true;
@@ -153,6 +154,7 @@ describe('Security - runscript authorization target binding', () => {
                 settings: { secureEnabled: false },
                 logger: makeLogger(),
                 scriptsMgr: {
+                    whenLoaded: async () => {},
                     isAuthorised: () => {
                         calls.authorised += 1;
                         return true;

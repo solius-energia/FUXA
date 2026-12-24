@@ -51,9 +51,12 @@ module.exports = {
          * POST runscript
          * Run script, can be call with script id or script content as test
          */
-         scriptsApp.post("/api/runscript", secureFnc, function (req, res, next) {
+         scriptsApp.post("/api/runscript", secureFnc, async function (req, res, next) {
             const permission = checkGroupsFnc(req);
             const script = req.body?.params?.script;
+            if (res.statusCode !== 403 && script?.id) {
+                await runtime.scriptsMgr.whenLoaded();
+            }
             if (res.statusCode === 403) {
                 runtime.logger.error("api post runscript: Tocken Expired");
                 //runtime.settings.secureEnabled

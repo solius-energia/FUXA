@@ -9,6 +9,7 @@ const nodeSchedule = require('node-schedule');
 const utils = require('../utils');
 
 var SCRIPT_CHECK_STATUS_INTERVAL = 1000;
+const SCRIPTS_LOAD_TIMEOUT = 5000;
 
 function ScriptsManager(_runtime) {
     var runtime = _runtime;
@@ -22,6 +23,8 @@ function ScriptsManager(_runtime) {
     var schedulingMap = {};             // Mapped script mit scheduling
     var scheduledScriptFailures = new Set(); // Failed scheduled scripts awaiting recovery
     var scriptModule = MyScriptModule.create(events, logger);
+    var loaded = false;                 // The scripts have been loaded at least once
+    var loadWaiters = [];               // Requests waiting for the scripts to be loaded
 
     /**
      * Start TimerInterval to check Scripts
@@ -90,14 +93,49 @@ function ScriptsManager(_runtime) {
         });
     }
 
+    /**
+     * Wait until the saved scripts are loaded: after a start or a project change it takes a couple of seconds.
+     * Returns at once when they are, or when the manager is stopped, and gives up after the timeout
+     */
+    this.whenLoaded = function (timeout = SCRIPTS_LOAD_TIMEOUT) {
+        if (status === ScriptsStatusEnum.IDLE || (!scriptsCheckStatus && loaded)) {
+            return Promise.resolve();
+        }
+        return new Promise(function (resolve) {
+            const done = function () {
+                clearTimeout(timer);
+                loadWaiters = loadWaiters.filter(waiter => waiter !== done);
+                resolve();
+            };
+            const timer = setTimeout(done, timeout);
+            loadWaiters.push(done);
+        });
+    }
+
+    /**
+     * Check a script requested by id: only the permissions of the loaded script count, never those in the request
+     */
     this.isAuthorised = function (_script, permission) {
+        return _checkPermission(scriptModule.getScript(_script), permission);
+    }
+
+    /**
+     * Check a script taken from the saved project, which may not be loaded yet. Not for scripts received in a request
+     */
+    this.isSavedScriptAuthorised = function (savedScript, permission) {
+        return _checkPermission(savedScript, permission);
+    }
+
+    var _checkPermission = function (st, permission) {
         try {
-            const st = scriptModule.getScript(_script);
             var admin = (permission === -1 || permission === 255) ? true : false;
             if (runtime.settings.userRole) {
                 admin = admin || permission?.groups === -1 || permission?.groups === 255;
                 if (admin) {
                     return true;
+                }
+                if (!st) {
+                    return false;
                 }
                 if (!st.permissionRoles || !Array.isArray(st.permissionRoles.enabled)) {
                     return true;
@@ -149,6 +187,8 @@ function ScriptsManager(_runtime) {
                 _loadProperty().then(function () {
                     _checkWorking(false);
                     status = ScriptsStatusEnum.IDLE;
+                    loaded = true;
+                    loadWaiters.forEach(done => done());
                 }).catch(function (err) {
                     _checkWorking(false);
                 });

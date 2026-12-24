@@ -326,8 +326,8 @@ function _sanitizeProjectForViewer(project, permission) {
             return recipePermission?.show !== false;
         });
     }
-    if (Array.isArray(sanitized.scripts) && runtime.scriptsMgr?.isAuthorised) {
-        sanitized.scripts = sanitized.scripts.filter(script => runtime.scriptsMgr.isAuthorised(script, permission));
+    if (Array.isArray(sanitized.scripts) && runtime.scriptsMgr?.isSavedScriptAuthorised) {
+        sanitized.scripts = sanitized.scripts.filter(script => runtime.scriptsMgr.isSavedScriptAuthorised(script, permission));
     }
 
     function removeSensitiveProperties(value) {

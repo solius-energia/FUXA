@@ -1197,7 +1197,7 @@ function _filterProjectPermission(userPermission, options = {}) {
             // server-side scripts, retain just the metadata needed for event
             // bindings and execution requests; do not expose source code.
             result.scripts = result.scripts.filter(script => {
-                return script && runtime.scriptsMgr.isAuthorised(script, userPermission);
+                return script && runtime.scriptsMgr.isSavedScriptAuthorised(script, userPermission);
             }).map(script => {
                 delete script.permission;
                 delete script.permissionRoles;

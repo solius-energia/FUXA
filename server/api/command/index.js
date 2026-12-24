@@ -75,6 +75,9 @@ module.exports = {
          */
         commandApp.get("/api/getTagValue", secureFnc, async function (req, res, next) {
             const permission = checkGroupsFnc(req);
+            if (res.statusCode !== 403 && req.query.sourceScriptName && !authJwt.haveAdminPermission(permission)) {
+                await runtime.scriptsMgr.whenLoaded();
+            }
             if (res.statusCode === 403) {
                 runtime.logger.error("api get getTagValue: Tocken Expired");
             } else if (!authJwt.haveAdminPermission(permission) && !runtime.scriptsMgr.isAuthorisedByScriptName(req.query.sourceScriptName, permission)) {

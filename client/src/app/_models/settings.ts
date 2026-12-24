@@ -25,6 +25,8 @@ export class AppSettings {
     lazyViewLoading = false;
     /** Smtp to send mails */
     smtp = new SmtpSettings();
+    /** Telegram bot to send messages */
+    telegram = new TelegramSettings();
     /** Daq store database */
     daqstore = new DaqStore();
     /** Alarms store settings */
@@ -76,6 +78,27 @@ export class SmtpSettings {
             this.mailsender = smtp.mailsender;
             this.username = smtp.username;
             this.password = smtp.password;
+        }
+    }
+}
+
+export class TelegramSettings {
+    /** Send the messages */
+    enabled = true;
+    /** Bot token, never sent back by the server */
+    token?: string;
+    /** Chat, group or channel ID */
+    chat = '';
+    /** First line of each message */
+    title = '';
+    /** Time zone of the times in the messages, for example America/Sao_Paulo */
+    timeZone = '';
+    /** Address of a own Bot API server */
+    url?: string;
+
+    constructor(telegram: TelegramSettings = null) {
+        if (telegram) {
+            Object.assign(this, telegram);
         }
     }
 }

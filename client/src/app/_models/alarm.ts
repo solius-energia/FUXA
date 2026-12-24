@@ -54,6 +54,10 @@ export class AlarmSubProperty extends AlarmSubRange {
     text: string;
     group: string;
     ackmode: AlarmAckMode;
+    /** Send a Telegram message when it becomes active and when it goes back to normal */
+    telegram?: boolean;
+    /** Tag with the value to show in the message */
+    telegramTag?: string;
     bkcolor: string;
     color: string;
 }

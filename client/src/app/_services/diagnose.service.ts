@@ -5,7 +5,7 @@ import { Observable } from 'rxjs';
 import { EndPointApi } from '../_helpers/endpointapi';
 import { environment } from '../../environments/environment';
 
-import { SmtpSettings, MailMessage } from '../_models/settings';
+import { SmtpSettings, MailMessage, TelegramSettings } from '../_models/settings';
 import { LogsRequest } from '../_models/diagnose';
 
 @Injectable({
@@ -40,6 +40,23 @@ export class DiagnoseService {
                 let header = new HttpHeaders({ 'Content-Type': 'application/json' });
                 let params = { msg: msg, smtp: smtp };
                 this.http.post<any>(this.endPointConfig + '/api/sendmail', { headers: header, params: params }).subscribe(result => {
+                    observer.next(null);
+                }, err => {
+                    console.error(err);
+                    observer.error(err);
+                });
+            } else {
+                observer.next(null);
+            }
+        });
+    }
+
+    sendTelegram(telegram: TelegramSettings) {
+        return new Observable((observer) => {
+            if (environment.serverEnabled) {
+                let header = new HttpHeaders({ 'Content-Type': 'application/json' });
+                let params = { telegram: telegram };
+                this.http.post<any>(this.endPointConfig + '/api/sendtelegram', { headers: header, params: params }).subscribe(result => {
                     observer.next(null);
                 }, err => {
                     console.error(err);

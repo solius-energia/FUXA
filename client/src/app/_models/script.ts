@@ -229,6 +229,22 @@ export class SystemFunctions {
         paramsText: 'script.sys-fnc-sendMessage-params'
     },
     {
+        name: '$sendTelegram',
+        mode: ScriptMode.SERVER,
+        text: 'script.sys-fnc-sendTelegram-text',
+        tooltip: 'script.sys-fnc-sendTelegram-tooltip',
+        params: [false, false],
+        paramsText: 'script.sys-fnc-sendTelegram-params'
+    },
+    {
+        name: '$getTelegramStatus',
+        mode: ScriptMode.SERVER,
+        text: 'script.sys-fnc-getTelegramStatus-text',
+        tooltip: 'script.sys-fnc-getTelegramStatus-tooltip',
+        params: [],
+        paramsText: 'script.sys-fnc-getTelegramStatus-params'
+    },
+    {
         name: '$getAlarms',
         mode: null,
         text: 'script.sys-fnc-getAlarms-text',

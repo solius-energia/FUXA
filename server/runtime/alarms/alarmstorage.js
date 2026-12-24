@@ -146,6 +146,26 @@ function getAlarms() {
 }
 
 /**
+ * Return the Alarms list with the acknowledge user and the value, that are only in the history
+ */
+function getActiveAlarms() {
+    return new Promise(function (resolve, reject) {
+        if (!db_alarms) {
+            reject(false);
+        } else {
+            const history = column => `(SELECT c.${column} FROM chronicle c WHERE c.ontime = a.ontime AND c.nametype = a.nametype) AS ${column}`;
+            db_alarms.all(`SELECT a.*, ${history('userack')}, ${history('value')} FROM alarms a`, function (err, rows) {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve(rows);
+                }
+            });
+        }
+    });
+}
+
+/**
  * Return the Alarms history
  */
  function getAlarmsHistory(from, to) {
@@ -168,41 +188,61 @@ function getAlarms() {
 }
 
 /**
+ * The check of the alarms and the acknowledges write at any time: one transaction after the other, never one inside the other
+ */
+let writing = Promise.resolve();
+function _queue(write) {
+    const result = writing.then(write);
+    writing = result.catch(() => { });
+    return result;
+}
+
+/**
  * Set alarm value in database
  */
 function setAlarms(alarms) {
-    return new Promise(async function (resolve, reject) {
-        if (!alarms || !alarms.length) {
-            resolve();
-            return;
-        }
+    // the alarms can change while they wait for their turn
+    const rows = (alarms || []).map(alr => ({
+        id: alr.getId(), type: alr.type, status: alr.status || '', text: alr.subproperty.text, grp: alr.subproperty.group || '',
+        ontime: alr.ontime, offtime: alr.offtime, acktime: alr.acktime, userack: alr.userack || '', value: alr.value, toremove: alr.toremove
+    }));
+    if (!rows.length) {
+        return Promise.resolve();
+    }
+    return _queue(async () => {
         try {
             await _run('BEGIN TRANSACTION');
-            for (const alr of alarms) {
-                let grp = alr.subproperty.group || '';
-                let status = alr.status || '';
-                let userack = alr.userack || '';
-                const alarmId = alr.getId();
+            for (const row of rows) {
                 await _run(
                     "INSERT OR REPLACE INTO alarms (nametype, type, status, ontime, offtime, acktime) VALUES(?, ?, ?, ?, ?, ?)",
-                    [alarmId, alr.type, status, alr.ontime, alr.offtime, alr.acktime]
+                    [row.id, row.type, row.status, row.ontime, row.offtime, row.acktime]
                 );
                 await _run(
                     "INSERT OR REPLACE INTO chronicle (Sn, nametype, type, status, text, grp, ontime, offtime, acktime, userack, value) VALUES ((SELECT Sn from chronicle WHERE ontime = ? AND nametype = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [alr.ontime, alarmId, alarmId, alr.type, status, alr.subproperty.text, grp, alr.ontime, alr.offtime, alr.acktime, userack, alr.value]
+                    [row.ontime, row.id, row.id, row.type, row.status, row.text, row.grp, row.ontime, row.offtime, row.acktime, row.userack, row.value]
                 );
-                if (alr.toremove) {
-                    await _run("DELETE FROM alarms WHERE nametype = ?", [alarmId]);
+                if (row.toremove) {
+                    await _run("DELETE FROM alarms WHERE nametype = ?", [row.id]);
                 }
             }
             await _run('COMMIT');
-            resolve();
         } catch (err) {
             try {
                 await _run('ROLLBACK');
             } catch (_) {}
             logger.error('alarmsstorage.failed-to-set: ' + err);
-            reject();
+            throw err;
+        }
+    });
+}
+
+/**
+ * Remove the alarms with these ids (nametype), the history stays
+ */
+function removeAlarms(ids) {
+    return _queue(async () => {
+        for (const id of ids) {
+            await _run("DELETE FROM alarms WHERE nametype = ?", [id]);
         }
     });
 }
@@ -240,9 +280,11 @@ module.exports = {
     init: init,
     close: close,
     getAlarms: getAlarms,
+    getActiveAlarms: getActiveAlarms,
     getAlarmsHistory: getAlarmsHistory,
     setAlarms: setAlarms,
     clearAlarms: clearAlarms,
     clearAlarmsHistory: clearAlarmsHistory,
-    removeAlarm: removeAlarm
+    removeAlarm: removeAlarm,
+    removeAlarms: removeAlarms
 };

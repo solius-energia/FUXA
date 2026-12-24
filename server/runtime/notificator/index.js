@@ -5,6 +5,7 @@
 'use strict';
 const axios = require('axios');
 const nodemailer = require('nodemailer');
+const telegram = require('./telegram');
 // const notifystorage = require('./notifystorage');
 
 var NOTIFY_CHECK_STATUS_INTERVAL = 1000 * 60;
@@ -23,6 +24,7 @@ function NotificatorManager(_runtime) {
     var lastCheck = 0;                  // Timestamp to check intervall only in IDLE
     var subscriptionStatus = {};        // Status of subscription, to check if there are some change
     var notificationsFound = 0;         // Notifications found to check
+    var telegramMgr = telegram.create(settings, logger); // Telegram messages
 
     /**
      * Start TimerInterval to check Notifications
@@ -35,6 +37,10 @@ function NotificatorManager(_runtime) {
                     _checkStatus();     // check in 20 seconds interval
                 }, 20000);
             }
+            // the server does not wait for the queue: a message sent in the meantime waits for it
+            telegramMgr.start().catch(function (err) {
+                logger.error(`notificator.telegram.failed-to-start: ${err}`);
+            });
             resolve();
         });
     }
@@ -51,7 +57,9 @@ function NotificatorManager(_runtime) {
                 status = NotifyStatusEnum.INIT;
                 working = false;
             }
-            resolve();
+            telegramMgr.stop().catch(function (err) {
+                logger.error(`notificator.telegram.failed-to-stop: ${err}`);
+            }).then(resolve);
         });
     }
 
@@ -396,6 +404,34 @@ function NotificatorManager(_runtime) {
         return this.sendMail(mail, null);
     }
 
+    /**
+     * Send a text with Telegram, through the queue
+     * @param {*} text
+     * @param {*} options { key, ts }
+     * @returns false if a message with the same key was already sent, or if Telegram is off
+     */
+    this.sendTelegram = function (text, options) {
+        return telegramMgr.send(text, options);
+    }
+
+    this.testTelegram = function (config, text) {
+        return telegramMgr.test(config, text);
+    }
+
+    this.getTelegramStatus = function () {
+        return telegramMgr.getStatus();
+    }
+
+    var _sendAlarmToTelegram = function (alarm) {
+        if (alarm.telegram) {
+            telegramMgr.sendAlarm(alarm).catch(function (err) {
+                logger.error(`notificator.telegram.alarm.failed: ${err}`);
+            });
+        }
+    }
+
+    // an alarm became active or went back to normal
+    events.on('alarm:changed', _sendAlarmToTelegram);
     // check if alarms status chenaged
     events.on('alarms-status:changed', this.forceCheck);
     events.on('access:login', data => _sendAccessNotifications('login', data));

@@ -172,6 +172,9 @@ try {
         if (mysettings.smtp) {
             settings.smtp = mysettings.smtp;
         }
+        if (mysettings.telegram) {
+            settings.telegram = mysettings.telegram;
+        }
         if (mysettings.daqstore) {
             settings.daqstore = mysettings.daqstore;
         }

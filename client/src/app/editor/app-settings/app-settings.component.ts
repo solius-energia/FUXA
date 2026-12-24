@@ -6,7 +6,7 @@ import { DiagnoseService } from '../../_services/diagnose.service';
 import { TranslateService } from '@ngx-translate/core';
 import { ToastrService } from 'ngx-toastr';
 
-import { AlarmsRetentionType, AppSettings, DaqStore, DaqStoreRetentionType, DaqStoreType, MailMessage, SmtpSettings, StoreCredentials, LogsSettings, AlarmsSettings } from '../../_models/settings';
+import { AlarmsRetentionType, AppSettings, DaqStore, DaqStoreRetentionType, DaqStoreType, MailMessage, SmtpSettings, StoreCredentials, LogsSettings, AlarmsSettings, TelegramSettings } from '../../_models/settings';
 import { Utils } from '../../_helpers/utils';
 import { APP_LANGUAGES } from '../../_models/language';
 
@@ -42,6 +42,7 @@ export class AppSettingsComponent implements OnInit {
     smtpTesting = false;
     smtpTestAddress = '';
     showPassword = false;
+    telegramTesting = false;
 
     daqstoreType = DaqStoreType;
     retationType = DaqStoreRetentionType;
@@ -85,6 +86,7 @@ export class AppSettingsComponent implements OnInit {
         if (!this.settings.smtp) {
             this.settings.smtp = new SmtpSettings();
         }
+        this.settings.telegram = new TelegramSettings(this.settings.telegram);
         this.settings.daqstore = this.settings.daqstore || new DaqStore();
         if (!this.settings.daqstore.credentials) {
             this.settings.daqstore.credentials = new StoreCredentials();
@@ -169,6 +171,17 @@ export class AppSettingsComponent implements OnInit {
             return false;
         }
         return true;
+    }
+
+    onTelegramTest() {
+        this.telegramTesting = true;
+        this.diagnoseService.sendTelegram(this.settings.telegram).subscribe(() => {
+            this.telegramTesting = false;
+            this.toastr.success(this.translateService.instant('msg.send-telegram-success'));
+        }, error => {
+            this.telegramTesting = false;
+            this.notifyError(error.error?.message || this.translateService.instant('msg.send-telegram-error'));
+        });
     }
 
     keyDownStopPropagation(event) {

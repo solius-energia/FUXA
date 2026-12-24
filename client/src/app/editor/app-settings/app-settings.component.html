@@ -144,6 +144,33 @@
                     </div>
                 </div>
             </mat-tab>
+            <mat-tab label="{{'dlg.app-settings-telegram' | translate}}">
+                <div class="block mt20 tab-smtp">
+                    <div class="my-form-field block">
+                        <span>{{'dlg.app-settings-telegram-enabled' | translate}}</span>
+                        <mat-slide-toggle color="primary" [(ngModel)]="settings.telegram.enabled"></mat-slide-toggle>
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-telegram-token' | translate}}</span>
+                        <input autocomplete="off" (keydown)="keyDownStopPropagation($event)" type="password" [(ngModel)]="settings.telegram.token" placeholder="{{'dlg.app-settings-telegram-token-hint' | translate}}" class="input-row">
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-telegram-chat' | translate}}</span>
+                        <input (keydown)="keyDownStopPropagation($event)" [(ngModel)]="settings.telegram.chat" placeholder="-1001234567890" class="input-row" type="text">
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-telegram-title' | translate}}</span>
+                        <input (keydown)="keyDownStopPropagation($event)" [(ngModel)]="settings.telegram.title" class="input-row" type="text">
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-telegram-timezone' | translate}}</span>
+                        <input (keydown)="keyDownStopPropagation($event)" [(ngModel)]="settings.telegram.timeZone" placeholder="America/Sao_Paulo" class="input-row" type="text">
+                    </div>
+                    <div class="block mt15 w100">
+                        <button mat-raised-button color="basic" (click)="onTelegramTest()" [disabled]="telegramTesting || !settings.telegram.chat">{{'dlg.app-settings-telegram-test' | translate}}</button>
+                    </div>
+                </div>
+            </mat-tab>
             <mat-tab label="{{'dlg.app-settings-daqstore' | translate}}">
                 <div class="block mt20 tab-daq">
                     <div class="my-form-field block">

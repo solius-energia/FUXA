@@ -23,7 +23,6 @@ function AlarmsManager(_runtime) {
     var alarms = {};                    // Alarms matrix, grupped by variable to check, [variable][...AlarmSubProperty + permission]
     var alarmsProperty = {};            // Alarms property list, key = alarm name + ^~^ + type
     var status = AlarmsStatusEnum.INIT; // Current status (StateMachine)
-    var clearAlarms = false;            // Flag to clear current alarms from DB
     var actionsProperty = {};           // Actions property list, key = alarm name + ^~^ + type
 
 
@@ -58,13 +57,11 @@ function AlarmsManager(_runtime) {
         });
     }
 
+    /**
+     * Load the alarms again. The active ones that are still defined stay as they are
+     */
     this.reset = function () {
-        this.clear();
         status = AlarmsStatusEnum.LOAD;
-    }
-
-    this.clear = function () {
-        clearAlarms = true;
     }
 
     /**
@@ -307,14 +304,18 @@ function AlarmsManager(_runtime) {
         return new Promise(function (resolve, reject) {
             var time = new Date().getTime();
             var changed = [];
+            var transitions = [];
             Object.keys(alarms).forEach(alrkey => {
                 var groupalarms = alarms[alrkey];
                 var tag = devices.getDeviceValue(alarms[alrkey]['variableSource'], alrkey);
-                if (tag !== null) {
+                // without a value (device not connected or not read yet) the alarm stays as it is
+                if (tag && !utils.isNullOrUndefined(tag.value) && tag.value !== '') {
                     groupalarms.forEach(alr => {
+                        var before = alr.status;
                         var value = _checkBitmask(alr, tag.value);
                         if (alr.check(time, tag.ts, value, tag.value)) {
                             changed.push(alr);
+                            _addTransition(transitions, alr, before, time);
                         }
                     });
                 }
@@ -327,6 +328,7 @@ function AlarmsManager(_runtime) {
                             alr.init();
                         }
                     });
+                    transitions.forEach(alarm => events.emit('alarm:changed', alarm));
                     resolve(true);
                 }).catch(function (err) {
                     reject(err);
@@ -335,6 +337,23 @@ function AlarmsManager(_runtime) {
                 resolve(false);
             }
         });
+    }
+
+    /**
+     * Note the alarms that became active or went back to normal, not the acknowledges
+     */
+    var _addTransition = function (transitions, alr, before, time) {
+        var raised = alr.status === AlarmStatusEnum.ON && (before === AlarmStatusEnum.VOID || before === AlarmStatusEnum.OFF);
+        var cleared = alr.status === AlarmStatusEnum.OFF && before !== AlarmStatusEnum.OFF;
+        if ((raised || cleared) && alr.type !== AlarmsTypes.ACTION) {
+            var sub = alr.subproperty;
+            // the value to show: of the chosen tag, or of the alarm if its range is not a single state
+            var value = Number(sub.min) === Number(sub.max) ? undefined : alr.value;
+            if (sub.telegramTag) {
+                value = devices.getDeviceValue(devices.getDeviceIdFromTag(sub.telegramTag), sub.telegramTag)?.value;
+            }
+            transitions.push({ name: alr.getId(), type: alr.type, text: sub.text, group: sub.group, active: raised, time: time, value: value, telegram: !!sub.telegram });
+        }
     }
 
     var _checkBitmask = function(alarm, value) {
@@ -427,36 +446,40 @@ function AlarmsManager(_runtime) {
      */
     var _loadAlarms = function () {
         return new Promise(function (resolve, reject) {
-            if (clearAlarms) {
-                alarmstorage.clearAlarms().then(result => {
-                    resolve();
-                    clearAlarms = false;
-                }).catch(function (err) {
-                    logger.error('alarms.clear-current.failed: ' + err);
-                    reject(err);
-                });
-            } else {
-                alarmstorage.getAlarms().then(result => {
-                    Object.keys(alarms).forEach(alrkey => {
-                        var groupalarms = alarms[alrkey];
-                        groupalarms.forEach(alr => {
-                            var alrid = alr.getId();
-                            var curalr = result.find(ca => ca.nametype === alrid);
-                            if (curalr) {
-                                alr.status = curalr.status;
-                                alr.ontime = curalr.ontime;
-                                alr.offtime = curalr.offtime;
-                                alr.acktime = curalr.acktime;
-                            }
-                        });
+            alarmstorage.getActiveAlarms().then(async result => {
+                var defined = new Set();
+                Object.keys(alarms).forEach(alrkey => {
+                    var groupalarms = alarms[alrkey];
+                    groupalarms.forEach(alr => {
+                        var alrid = alr.getId();
+                        defined.add(alrid);
+                        var curalr = result.find(ca => ca.nametype === alrid);
+                        if (curalr) {
+                            alr.status = curalr.status;
+                            alr.ontime = curalr.ontime;
+                            alr.offtime = curalr.offtime;
+                            alr.acktime = curalr.acktime;
+                            alr.userack = curalr.userack;
+                            alr.value = _storedValue(curalr.value);
+                        }
                     });
-                    resolve();
-                }).catch(function (err) {
-                    logger.error('alarms.load-current.failed: ' + err);
-                    reject(err);
                 });
-            }
+                // alarms removed from the project, or disabled
+                await alarmstorage.removeAlarms(result.filter(ca => !defined.has(ca.nametype)).map(ca => ca.nametype));
+                resolve();
+            }).catch(function (err) {
+                logger.error('alarms.load-current.failed: ' + err);
+                reject(err);
+            });
         });
+    }
+
+    // the history keeps the value as text
+    var _storedValue = function (value) {
+        if (utils.isNullOrUndefined(value) || value === '') {
+            return undefined;
+        }
+        return Number.isFinite(Number(value)) ? Number(value) : value;
     }
 
     var _checkActions = function (alarms) {

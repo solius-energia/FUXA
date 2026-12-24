@@ -268,6 +268,8 @@ function ScriptsManager(_runtime) {
         sysFncs['$setDeviceProperty'] = runtime.devices.setDeviceProperty;
         sysFncs['$getHistoricalTags'] = runtime.devices.getHistoricalTags;
         sysFncs['$sendMessage'] = _sendMessage;
+        sysFncs['$sendTelegram'] = _sendTelegram;
+        sysFncs['$getTelegramStatus'] = _getTelegramStatus;
         sysFncs['$getAlarms'] = _getAlarms;
         sysFncs['$getAlarmsHistory'] = _getAlarmsHistory;
         sysFncs['$ackAlarm'] = _ackAlarm;
@@ -283,6 +285,14 @@ function ScriptsManager(_runtime) {
     var _sendMessage = async function (address, subject, message) {
         var temp = await runtime.notificatorMgr.sendMailMessage(null, address, subject, message, null, null);
         return temp;
+    }
+
+    var _sendTelegram = async function (text, options) {
+        return await runtime.notificatorMgr.sendTelegram(text, options);
+    }
+
+    var _getTelegramStatus = async function () {
+        return await runtime.notificatorMgr.getTelegramStatus();
     }
 
     var _getAlarms = async function () {

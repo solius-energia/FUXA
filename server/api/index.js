@@ -146,6 +146,12 @@ function init(_server, _runtime) {
                         if (req.body.smtp && !req.body.smtp.password && runtime.settings.smtp && runtime.settings.smtp.password) {
                             req.body.smtp.password = runtime.settings.smtp.password;
                         }
+                        // a client that does not know these settings must not erase them
+                        if (!req.body.telegram && runtime.settings.telegram) {
+                            req.body.telegram = runtime.settings.telegram;
+                        } else if (req.body.telegram && !req.body.telegram.token && runtime.settings.telegram?.token) {
+                            req.body.telegram.token = runtime.settings.telegram.token;
+                        }
                         if (utils.isEmptyObject(req.body.daqstore?.credentials) && runtime.settings.daqstore?.credentials) {
                             req.body.daqstore.credentials = runtime.settings.daqstore?.credentials;
                         }
@@ -245,6 +251,7 @@ function getPublicSettings(settings) {
         delete tosend.smtp.port;
         delete tosend.smtp.username;
     }
+    delete tosend.telegram;
     if (tosend.daqstore) {
         delete tosend.daqstore.url;
         delete tosend.daqstore.host;
@@ -260,6 +267,9 @@ function getSanitizedSettings(settings) {
     delete tosend.https;
     if (tosend.smtp) {
         delete tosend.smtp.password;
+    }
+    if (tosend.telegram) {
+        delete tosend.telegram.token;
     }
     if (tosend.daqstore?.credentials) {
         delete tosend.daqstore.credentials;
@@ -327,6 +337,9 @@ function mergeUserSettings(settings) {
     }
     if (settings.smtp) {
         runtime.settings.smtp = settings.smtp;
+    }
+    if (settings.telegram) {
+        runtime.settings.telegram = settings.telegram;
     }
     if (settings.daqstore) {
         runtime.settings.daqstore = settings.daqstore;

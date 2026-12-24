@@ -27,6 +27,10 @@
                             <span>{{'alarm.property-enabled' | translate}}</span>
                             <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.highhigh.enabled"></mat-slide-toggle>
                         </div>
+                        <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;margin-left: 20px;">
+                            <span>{{'alarm.property-telegram' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.highhigh.telegram"></mat-slide-toggle>
+                        </div>
                         <div class="my-form-field" style="margin-bottom: 10px; float:right">
                             <span>{{'alarm.property-ackmode' | translate}}</span>
                             <mat-select [(value)]="data.alarm.highhigh.ackmode" style="width: 323px">
@@ -35,6 +39,10 @@
                                 </mat-option>
                             </mat-select>
                         </div>
+                    </div>
+                    <div *ngIf="data.alarm.highhigh.telegram" style="display: block;margin-bottom: 10px;">
+                        <div class="telegram-tag">{{'alarm.property-telegram-tag' | translate}}</div>
+                        <flex-variable style="display: block" [data]="data" [variableId]="data.alarm.highhigh.telegramTag" (onchange)="data.alarm.highhigh.telegramTag = $event.variableId" [withStaticValue]="false"></flex-variable>
                     </div>
                     <div style="display: inline-table;">
                         <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;padding-right: 13px;">
@@ -76,6 +84,10 @@
                             <span>{{'alarm.property-enabled' | translate}}</span>
                             <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.high.enabled"></mat-slide-toggle>
                         </div>
+                        <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;margin-left: 20px;">
+                            <span>{{'alarm.property-telegram' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.high.telegram"></mat-slide-toggle>
+                        </div>
                         <div class="my-form-field" style="margin-bottom: 10px; float:right">
                             <span>{{'alarm.property-ackmode' | translate}}</span>
                             <mat-select [(value)]="data.alarm.high.ackmode" style="width: 323px">
@@ -84,6 +96,10 @@
                                 </mat-option>
                             </mat-select>
                         </div>
+                    </div>
+                    <div *ngIf="data.alarm.high.telegram" style="display: block;margin-bottom: 10px;">
+                        <div class="telegram-tag">{{'alarm.property-telegram-tag' | translate}}</div>
+                        <flex-variable style="display: block" [data]="data" [variableId]="data.alarm.high.telegramTag" (onchange)="data.alarm.high.telegramTag = $event.variableId" [withStaticValue]="false"></flex-variable>
                     </div>
                     <div style="display: inline-table;">
                         <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;padding-right: 13px;">
@@ -125,6 +141,10 @@
                             <span>{{'alarm.property-enabled' | translate}}</span>
                             <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.low.enabled"></mat-slide-toggle>
                         </div>
+                        <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;margin-left: 20px;">
+                            <span>{{'alarm.property-telegram' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.low.telegram"></mat-slide-toggle>
+                        </div>
                         <div class="my-form-field" style="margin-bottom: 10px; float:right">
                             <span>{{'alarm.property-ackmode' | translate}}</span>
                             <mat-select [(value)]="data.alarm.low.ackmode" style="width: 323px">
@@ -133,6 +153,10 @@
                                 </mat-option>
                             </mat-select>
                         </div>
+                    </div>
+                    <div *ngIf="data.alarm.low.telegram" style="display: block;margin-bottom: 10px;">
+                        <div class="telegram-tag">{{'alarm.property-telegram-tag' | translate}}</div>
+                        <flex-variable style="display: block" [data]="data" [variableId]="data.alarm.low.telegramTag" (onchange)="data.alarm.low.telegramTag = $event.variableId" [withStaticValue]="false"></flex-variable>
                     </div>
                     <div style="display: inline-table;">
                         <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;padding-right: 13px;">
@@ -174,6 +198,10 @@
                             <span>{{'alarm.property-enabled' | translate}}</span>
                             <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.info.enabled"></mat-slide-toggle>
                         </div>
+                        <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;margin-left: 20px;">
+                            <span>{{'alarm.property-telegram' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="data.alarm.info.telegram"></mat-slide-toggle>
+                        </div>
                         <div class="my-form-field" style="margin-bottom: 10px; float:right">
                             <span>{{'alarm.property-ackmode' | translate}}</span>
                             <mat-select [(value)]="data.alarm.info.ackmode" style="width: 323px">
@@ -182,6 +210,10 @@
                                 </mat-option>
                             </mat-select>
                         </div>
+                    </div>
+                    <div *ngIf="data.alarm.info.telegram" style="display: block;margin-bottom: 10px;">
+                        <div class="telegram-tag">{{'alarm.property-telegram-tag' | translate}}</div>
+                        <flex-variable style="display: block" [data]="data" [variableId]="data.alarm.info.telegramTag" (onchange)="data.alarm.info.telegramTag = $event.variableId" [withStaticValue]="false"></flex-variable>
                     </div>
                     <div style="display: inline-table;">
                         <div class="my-form-field" style="display: inline-block;margin-bottom: 10px;padding-right: 13px;">

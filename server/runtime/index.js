@@ -602,7 +602,6 @@ function restart(clear) {
         try {
             stop().then(function () {
                 if (clear) {
-                    alarmsMgr.clear();
                     notificatorMgr.clear();
                 }
                 logger.info('runtime.update-project: stopped!', true);

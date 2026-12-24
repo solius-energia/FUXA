@@ -212,6 +212,22 @@ export class SystemFunctions {
         paramsText: 'script.sys-fnc-runServerScript-params'
     },
     {
+        name: '$getCameras',
+        mode: ScriptMode.CLIENT,
+        text: 'script.sys-fnc-getCameras-text',
+        tooltip: 'script.sys-fnc-getCameras-tooltip',
+        params: [],
+        paramsText: 'script.sys-fnc-getCameras-params'
+    },
+    {
+        name: '$getCameraImage',
+        mode: ScriptMode.CLIENT,
+        text: 'script.sys-fnc-getCameraImage-text',
+        tooltip: 'script.sys-fnc-getCameraImage-tooltip',
+        params: [false],
+        paramsText: 'script.sys-fnc-getCameraImage-params'
+    },
+    {
         name: '$sendDeviceCommand',
         mode: ScriptMode.CLIENT,
         text: 'script.sys-fnc-sendDeviceCommand-text',

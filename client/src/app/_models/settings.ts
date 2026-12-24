@@ -27,6 +27,8 @@ export class AppSettings {
     smtp = new SmtpSettings();
     /** Telegram bot to send messages */
     telegram = new TelegramSettings();
+    /** Images of the cameras of a network video recorder */
+    cameras = new CamerasSettings();
     /** Daq store database */
     daqstore = new DaqStore();
     /** Alarms store settings */
@@ -80,6 +82,37 @@ export class SmtpSettings {
             this.password = smtp.password;
         }
     }
+}
+
+export class CameraSettings {
+    name = '';
+    /** Path of the image, or number of a channel of a Hikvision recorder */
+    address = '';
+}
+
+export class CamerasSettings {
+    enabled = true;
+    /** Address of the recorder, for example http://192.168.1.64 */
+    url = '';
+    username = '';
+    /** Never sent back by the server */
+    password?: string;
+    /** Also who is not logged in can see the cameras */
+    public = false;
+    list: CameraSettings[] = [];
+
+    constructor(cameras: CamerasSettings = null) {
+        if (cameras) {
+            Object.assign(this, cameras);
+            this.list = (cameras.list || []).map(camera => ({ ...camera }));
+        }
+    }
+}
+
+export class CameraTestResult {
+    name: string;
+    ok: boolean;
+    error?: string;
 }
 
 export class TelegramSettings {

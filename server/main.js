@@ -175,6 +175,9 @@ try {
         if (mysettings.telegram) {
             settings.telegram = mysettings.telegram;
         }
+        if (mysettings.cameras) {
+            settings.cameras = mysettings.cameras;
+        }
         if (mysettings.daqstore) {
             settings.daqstore = mysettings.daqstore;
         }

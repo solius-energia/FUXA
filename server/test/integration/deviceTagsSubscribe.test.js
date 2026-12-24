@@ -55,7 +55,7 @@ function registerRuntime(io, log) {
         'recipes/recipe-storage', 'recipes/recipe-service']) {
         dependencies[`./${name}`] = { init };
     }
-    for (const name of ['alarms', 'notificator', 'commands', 'scripts', 'jobs']) {
+    for (const name of ['alarms', 'notificator', 'commands', 'cameras', 'scripts', 'jobs']) {
         dependencies[`./${name}`] = { create: () => ({}) };
     }
     const filename = path.join(__dirname, '../../runtime/index.js');

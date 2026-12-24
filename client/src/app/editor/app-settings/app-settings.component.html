@@ -171,6 +171,49 @@
                     </div>
                 </div>
             </mat-tab>
+            <mat-tab label="{{'dlg.app-settings-cameras' | translate}}">
+                <div class="block mt20 tab-smtp">
+                    <div class="my-form-field block">
+                        <span>{{'dlg.app-settings-cameras-enabled' | translate}}</span>
+                        <mat-slide-toggle color="primary" [(ngModel)]="settings.cameras.enabled"></mat-slide-toggle>
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-cameras-url' | translate}}</span>
+                        <input autocomplete="off" (keydown)="keyDownStopPropagation($event)" type="text" [(ngModel)]="settings.cameras.url" placeholder="http://192.168.1.64" class="input-row">
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-cameras-username' | translate}}</span>
+                        <input autocomplete="off" (keydown)="keyDownStopPropagation($event)" type="text" [(ngModel)]="settings.cameras.username" placeholder="" class="input-row">
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-cameras-password' | translate}}</span>
+                        <input autocomplete="off" (keydown)="keyDownStopPropagation($event)" type="password" [(ngModel)]="settings.cameras.password" placeholder="{{'dlg.app-settings-telegram-token-hint' | translate}}" class="input-row">
+                    </div>
+                    <div class="my-form-field block mt15 w100">
+                        <span>{{'dlg.app-settings-cameras-public' | translate}}</span>
+                        <mat-slide-toggle color="primary" [(ngModel)]="settings.cameras.public"></mat-slide-toggle>
+                    </div>
+                    <div class="block mt15 w100">
+                        <div *ngFor="let camera of settings.cameras.list; let i = index" class="block mb10 camera-row">
+                            <div class="my-form-field inbk">
+                                <span>{{'dlg.app-settings-cameras-name' | translate}}</span>
+                                <input (keydown)="keyDownStopPropagation($event)" [(ngModel)]="camera.name" style="width: 160px" type="text">
+                            </div>
+                            <div class="my-form-field inbk ml10">
+                                <span>{{'dlg.app-settings-cameras-address' | translate}}</span>
+                                <input (keydown)="keyDownStopPropagation($event)" [(ngModel)]="camera.address" style="width: 160px" type="text" placeholder="101"
+                                    [matTooltip]="'dlg.app-settings-cameras-address-info' | translate">
+                            </div>
+                            <button mat-icon-button (click)="onRemoveCamera(i)"><mat-icon>clear</mat-icon></button>
+                        </div>
+                        <button mat-icon-button (click)="onAddCamera()"><mat-icon>add</mat-icon></button>
+                    </div>
+                    <div class="block mt15 w100">
+                        <button mat-raised-button color="basic" (click)="onCamerasTest()" [disabled]="camerasTesting || !settings.cameras.url || !settings.cameras.list.length">{{'dlg.app-settings-cameras-test' | translate}}</button>
+                        <div *ngFor="let result of camerasResult" class="block mt5">{{result.name}}: {{result.ok ? 'OK' : result.error}}</div>
+                    </div>
+                </div>
+            </mat-tab>
             <mat-tab label="{{'dlg.app-settings-daqstore' | translate}}">
                 <div class="block mt20 tab-daq">
                     <div class="my-form-field block">

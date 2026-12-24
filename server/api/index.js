@@ -22,6 +22,7 @@ var daqApi = require('./daq');
 var schedulerApi = require('./scheduler');
 var recipesApi = require('./recipes');
 var commandApi = require('./command');
+var camerasApi = require('./cameras');
 const reports = require('../dist/reports.service');
 const reportsApi = new reports.ReportsApiService();
 const verifyApiOrToken = require('./apikeys/verify-api-or-token');
@@ -61,7 +62,7 @@ function init(_server, _runtime) {
             const limiter = rateLimit({
                 windowMs: runtime.settings.apiRateLimitWindowMs || 5 * 60 * 1000,
                 max: runtime.settings.apiRateLimitMax || 1000,
-                skip: (req) => req.path === '/api/version'
+                skip: (req) => req.path === '/api/version' || camerasApi.isImageRequest(req)
             });
 
             // Apply before route handlers so sub-routers are covered too.
@@ -92,6 +93,8 @@ function init(_server, _runtime) {
             apiApp.use(resourcesApi.app());
             commandApi.init(runtime, authMiddleware, verifyGroups);
             apiApp.use(commandApi.app());
+            camerasApi.init(runtime, authMiddleware, verifyGroups);
+            apiApp.use(camerasApi.app());
             reportsApi.init(runtime, authMiddleware, verifyGroups);
             apiApp.use(reportsApi.app());
             apiKeysApi.init(runtime, authMiddleware, verifyGroups);
@@ -151,6 +154,11 @@ function init(_server, _runtime) {
                             req.body.telegram = runtime.settings.telegram;
                         } else if (req.body.telegram && !req.body.telegram.token && runtime.settings.telegram?.token) {
                             req.body.telegram.token = runtime.settings.telegram.token;
+                        }
+                        if (!req.body.cameras && runtime.settings.cameras) {
+                            req.body.cameras = runtime.settings.cameras;
+                        } else if (req.body.cameras && !req.body.cameras.password && runtime.settings.cameras?.password) {
+                            req.body.cameras.password = runtime.settings.cameras.password;
                         }
                         if (utils.isEmptyObject(req.body.daqstore?.credentials) && runtime.settings.daqstore?.credentials) {
                             req.body.daqstore.credentials = runtime.settings.daqstore?.credentials;
@@ -252,6 +260,7 @@ function getPublicSettings(settings) {
         delete tosend.smtp.username;
     }
     delete tosend.telegram;
+    delete tosend.cameras;
     if (tosend.daqstore) {
         delete tosend.daqstore.url;
         delete tosend.daqstore.host;
@@ -270,6 +279,9 @@ function getSanitizedSettings(settings) {
     }
     if (tosend.telegram) {
         delete tosend.telegram.token;
+    }
+    if (tosend.cameras) {
+        delete tosend.cameras.password;
     }
     if (tosend.daqstore?.credentials) {
         delete tosend.daqstore.credentials;
@@ -340,6 +352,9 @@ function mergeUserSettings(settings) {
     }
     if (settings.telegram) {
         runtime.settings.telegram = settings.telegram;
+    }
+    if (settings.cameras) {
+        runtime.settings.cameras = settings.cameras;
     }
     if (settings.daqstore) {
         runtime.settings.daqstore = settings.daqstore;

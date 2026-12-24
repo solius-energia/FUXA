@@ -7,7 +7,7 @@ import { environment } from '../../environments/environment';
 import { TranslateService } from '@ngx-translate/core';
 import { EndPointApi } from '../_helpers/endpointapi';
 import { ToastrService } from 'ngx-toastr';
-import { AppSettings, DaqStore, EditorSectionMessagesSettings, SmtpSettings, TelegramSettings } from '../_models/settings';
+import { AppSettings, DaqStore, EditorSectionMessagesSettings, SmtpSettings, TelegramSettings, CamerasSettings } from '../_models/settings';
 
 @Injectable({
     providedIn: 'root'
@@ -111,6 +111,10 @@ export class SettingsService {
         }
         if (settings.telegram && JSON.stringify(new TelegramSettings(settings.telegram)) !== JSON.stringify(new TelegramSettings(this.appSettings.telegram))) {
             this.appSettings.telegram = new TelegramSettings(settings.telegram);
+            dirty = true;
+        }
+        if (settings.cameras && JSON.stringify(new CamerasSettings(settings.cameras)) !== JSON.stringify(new CamerasSettings(this.appSettings.cameras))) {
+            this.appSettings.cameras = new CamerasSettings(settings.cameras);
             dirty = true;
         }
         if (settings.daqstore && !this.appSettings.daqstore.isEquals(settings.daqstore)) {

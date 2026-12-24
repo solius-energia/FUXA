@@ -6,7 +6,7 @@ import { DiagnoseService } from '../../_services/diagnose.service';
 import { TranslateService } from '@ngx-translate/core';
 import { ToastrService } from 'ngx-toastr';
 
-import { AlarmsRetentionType, AppSettings, DaqStore, DaqStoreRetentionType, DaqStoreType, MailMessage, SmtpSettings, StoreCredentials, LogsSettings, AlarmsSettings, TelegramSettings } from '../../_models/settings';
+import { AlarmsRetentionType, AppSettings, DaqStore, DaqStoreRetentionType, DaqStoreType, MailMessage, SmtpSettings, StoreCredentials, LogsSettings, AlarmsSettings, TelegramSettings, CamerasSettings, CameraSettings, CameraTestResult } from '../../_models/settings';
 import { Utils } from '../../_helpers/utils';
 import { APP_LANGUAGES } from '../../_models/language';
 
@@ -43,6 +43,8 @@ export class AppSettingsComponent implements OnInit {
     smtpTestAddress = '';
     showPassword = false;
     telegramTesting = false;
+    camerasTesting = false;
+    camerasResult: CameraTestResult[] = [];
 
     daqstoreType = DaqStoreType;
     retationType = DaqStoreRetentionType;
@@ -87,6 +89,7 @@ export class AppSettingsComponent implements OnInit {
             this.settings.smtp = new SmtpSettings();
         }
         this.settings.telegram = new TelegramSettings(this.settings.telegram);
+        this.settings.cameras = new CamerasSettings(this.settings.cameras);
         this.settings.daqstore = this.settings.daqstore || new DaqStore();
         if (!this.settings.daqstore.credentials) {
             this.settings.daqstore.credentials = new StoreCredentials();
@@ -171,6 +174,28 @@ export class AppSettingsComponent implements OnInit {
             return false;
         }
         return true;
+    }
+
+    onAddCamera() {
+        this.settings.cameras.list.push(new CameraSettings());
+        this.camerasResult = [];
+    }
+
+    onRemoveCamera(index: number) {
+        this.settings.cameras.list.splice(index, 1);
+        this.camerasResult = [];
+    }
+
+    onCamerasTest() {
+        this.camerasTesting = true;
+        this.camerasResult = [];
+        this.diagnoseService.testCameras(this.settings.cameras).subscribe(result => {
+            this.camerasTesting = false;
+            this.camerasResult = result;
+        }, error => {
+            this.camerasTesting = false;
+            this.notifyError(error.error?.message || this.translateService.instant('msg.cameras-test-error'));
+        });
     }
 
     onTelegramTest() {

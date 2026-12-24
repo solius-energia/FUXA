@@ -165,6 +165,8 @@ export class ScriptService {
         code = code.replace(/\$getObject\(/g, 'this.$getObject(');
         code = code.replace(/\$runServerScript\(/g, 'this.$runServerScript(');
         code = code.replace(/\$sendDeviceCommand\(/g, 'this.$sendDeviceCommand(');
+        code = code.replace(/\$getCameras\(/g, 'this.$getCameras(');
+        code = code.replace(/\$getCameraImage\(/g, 'this.$getCameraImage(');
         code = code.replace(/\$getHistoricalTags\(/g, 'this.$getHistoricalTags(');
         code = code.replace(/\$sendMessage\(/g, 'this.$sendMessage(');
         code = code.replace(/\$getAlarms\(/g, 'await this.$getAlarms(');
@@ -265,6 +267,28 @@ export class ScriptService {
         }
         scriptToRun.parameters = params;
         return await lastValueFrom(this.runScript(scriptToRun, false));
+    }
+
+    /* cameras of the settings: [{ id, name, available }], or null if the user is not allowed to see them */
+    public async $getCameras() {
+        try {
+            return await lastValueFrom(this.http.get<any[]>(this.endPointConfig + '/api/cameras', { headers: { 'Skip-Error': 'true' } }));
+        } catch (err) {
+            if (err.status === 403) {
+                return null;
+            }
+            throw err;
+        }
+    }
+
+    /* current image of a camera as object URL, to be released with URL.revokeObjectURL. Null if it is not available */
+    public async $getCameraImage(id: string) {
+        try {
+            const url = this.endPointConfig + '/api/cameras/' + encodeURIComponent(id) + '/image';
+            return URL.createObjectURL(await lastValueFrom(this.http.get(url, { responseType: 'blob', headers: { 'Skip-Error': 'true' } })));
+        } catch (err) {
+            return null;
+        }
     }
 
     /* send a command allowed in the device settings, the server accepts it only from an administrator */

@@ -5,7 +5,7 @@ import { Observable } from 'rxjs';
 import { EndPointApi } from '../_helpers/endpointapi';
 import { environment } from '../../environments/environment';
 
-import { SmtpSettings, MailMessage, TelegramSettings } from '../_models/settings';
+import { SmtpSettings, MailMessage, TelegramSettings, CamerasSettings, CameraTestResult } from '../_models/settings';
 import { LogsRequest } from '../_models/diagnose';
 
 @Injectable({
@@ -49,6 +49,10 @@ export class DiagnoseService {
                 observer.next(null);
             }
         });
+    }
+
+    testCameras(cameras: CamerasSettings): Observable<CameraTestResult[]> {
+        return this.http.post<CameraTestResult[]>(this.endPointConfig + '/api/cameras/test', { params: cameras });
     }
 
     sendTelegram(telegram: TelegramSettings) {

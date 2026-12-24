@@ -690,6 +690,17 @@
                             <mat-slide-toggle color="primary" [(ngModel)]="iec61850Options.keepInvalid"></mat-slide-toggle>
                         </div>
                     </div>
+                    <div class="mb10 block">
+                        <div class="my-form-field inbk">
+                            <span>{{'device.property-iec61850-records' | translate}}</span>
+                            <input [(ngModel)]="iec61850Options.recordsFolder" style="width: 250px" type="text"
+                                placeholder="/COMTRADE" [matTooltip]="'device.property-iec61850-records-info' | translate">
+                        </div>
+                        <div class="my-form-field inbk tac ml10">
+                            <span>{{'device.property-iec61850-records-local' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="iec61850Options.recordsLocalTime"></mat-slide-toggle>
+                        </div>
+                    </div>
                 </div>
                 <div *ngSwitchCase="deviceType.SNMP">
                     <div class="mb10 block">

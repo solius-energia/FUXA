@@ -1,6 +1,6 @@
 /**
  * MMS client (ISO 9506) over TCP as used by IEC 61850-8-1: TPKT, COTP, ISO session, ISO presentation, ACSE.
- * Only what a monitoring client needs: name lists, data sets, types, read, information reports,
+ * Only what a monitoring client needs: name lists, data sets, types, read, information reports, list and read files,
  * write (used for the report control blocks), create and delete a data set.
  */
 
@@ -11,6 +11,7 @@ const EventEmitter = require('events');
 
 const LOCAL_PDU_SIZE = 65000;
 const MAX_TPKT_SIZE = 65535;
+const MAX_FILE_SIZE = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT = 5000;
 
 const ObjectClass = { variable: 0, dataSet: 2, domain: 9 };
@@ -21,6 +22,7 @@ const DATA_ACCESS_ERRORS = ['object-invalidated', 'hardware-fault', 'temporarily
 
 /* ---- BER ---- */
 
+/** A tag of two bytes is given as one number, as parse returns it */
 function tlv(tag, ...parts) {
     const content = Buffer.concat(parts.map(part => Buffer.isBuffer(part) ? part : Buffer.from(part)));
     const size = content.length;
@@ -34,7 +36,7 @@ function tlv(tag, ...parts) {
     } else {
         length = [0x83, size >> 16, (size >> 8) & 0xff, size & 0xff];
     }
-    return Buffer.concat([Buffer.from([tag, ...length]), content]);
+    return Buffer.concat([Buffer.from([...(tag > 0xff ? [tag >> 8, tag & 0xff] : [tag]), ...length]), content]);
 }
 
 function berInteger(value) {
@@ -192,6 +194,8 @@ const decodeAccessResult = element => element.tag === 0x80
     : decodeData(element);
 
 /* ---- MMS requests ---- */
+
+const FileService = { open: 0xbf48, read: 0x9f49, readResponse: 0xbf49, close: 0x9f4a, directory: 0xbf4d };
 
 const text = value => Buffer.from(value, 'latin1');
 const domainSpecific = ({ domain, item }) => tlv(0xa1, tlv(0x1a, text(domain)), tlv(0x1a, text(item)));
@@ -381,6 +385,56 @@ class MmsClient extends EventEmitter {
         if (!response[0] || response[0].tag !== 0x81) {
             throw new Error(DATA_ACCESS_ERRORS[response[0] && response[0].content[0]] || 'write failed');
         }
+    }
+
+    /**
+     * Files of a folder: [{ name, size }]
+     */
+    async getFiles(folder) {
+        const files = [];
+        let more = true;
+        while (more) {
+            const last = files[files.length - 1];
+            const response = await this._request(tlv(FileService.directory, tlv(0xa0, tlv(0x19, text(folder))),
+                ...(last ? [tlv(0xa1, tlv(0x19, text(last.name)))] : [])), FileService.directory);
+            const list = child(response, 0xa0);
+            let entries = parse(list ? list.content : Buffer.alloc(0));
+            if (entries.length === 1 && parse(entries[0].content).every(({ tag }) => tag === 0x30)) {
+                entries = parse(entries[0].content);        // the list has its own sequence
+            }
+            const page = entries.map(({ content }) => {
+                const fields = parse(content);
+                const size = child(parse(child(fields, 0xa1).content), 0x80);
+                return { name: parse(child(fields, 0xa0).content).map(part => part.content.toString('latin1')).join(''), size: size ? readUnsigned(size.content) : 0 };
+            });
+            const moreFollows = child(response, 0x81);
+            more = page.length > 0 && !!moreFollows && moreFollows.content[0] !== 0 && page[page.length - 1].name !== (last && last.name);
+            files.push(...page);
+        }
+        return files;
+    }
+
+    async readFile(name) {
+        const opened = await this._request(tlv(FileService.open, tlv(0xa0, tlv(0x19, text(name))), tlv(0x81, [0])), FileService.open);
+        const handle = child(opened, 0x80).content;
+        const parts = [];
+        let size = 0;
+        try {
+            for (let more = true; more;) {
+                const response = await this._request(tlv(FileService.read, handle), FileService.readResponse);
+                const data = child(response, 0x80);
+                const moreFollows = child(response, 0x81);
+                more = !moreFollows || moreFollows.content[0] !== 0;
+                parts.push(Buffer.from(data ? data.content : []));
+                size += parts[parts.length - 1].length;
+                if (size > MAX_FILE_SIZE || (more && !parts[parts.length - 1].length)) {
+                    throw new Error(`file ${name} not read`);
+                }
+            }
+        } finally {
+            await this._request(tlv(FileService.close, handle), FileService.close).catch(() => { });
+        }
+        return Buffer.concat(parts);
     }
 
     async _getNameList(objectClass, scope) {

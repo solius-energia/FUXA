@@ -4,6 +4,10 @@
  * reserve and enable a report control block, and only when the device settings ask for reports.
  * If the settings ask to create the data sets, a block without data set is also configured for the driver:
  * its RptID and the name of the data set start with FUXA_, any other block or data set is left as it is.
+ * If a folder is given, the COMTRADE records found there are copied to this server, the device keeps its files.
+ *
+ * Server scripts get the last events and the records with $getDevice(name, true): getEvents, getRecords, getRecord, getState.
+ * Events and records are kept in the application data: devices/<device id>.
  *
  * Tag address: <logical device>/<logical node>.<data object>.<attribute>[<functional constraint>]
  *              e.g. IED1PROT/MMXU1.TotW.mag.f[MX]
@@ -12,9 +16,12 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const { join } = require('path');
 const utils = require('../../utils');
 const deviceUtils = require('../device-utils');
 const { MmsClient } = require('./mms');
+const comtrade = require('./comtrade');
 
 const ADDRESS_REGEX = /^([^/\s]+)\/([^.\s]+)\.([^[\s]+)\[([A-Z]{2})\]$/;
 const REPORT_REGEX = /^([^/\s]+)\/([^.$\s]+)[.$](?:(?:BR|RP)[.$])?([^.$\s]+)$/;
@@ -26,11 +33,18 @@ const CLOSE_TIMEOUT = 2000;
 const OWN_PREFIX = 'FUXA_';             // report id and data sets created by this driver
 const RESERVE_TIME = 60;                // seconds a device keeps the block for this client after a lost connection
 const REPORT_RETRY = 60000;             // next attempt to enable a block in use
+const MAX_EVENTS = 50000;               // last events kept for the scripts
+const EVENTS_FILE = 'events.jsonl';     // one event per line
+const PHASES = { phsA: 'A', phsB: 'B', phsC: 'C', neut: 'N' };
+const RECORDS_PERIOD = 60000;
+const RECORD_REGEX = /^([\w-][\w.-]*)\.cfg$/i;
 const VALIDITY = ['good', 'invalid', 'reserved', 'questionable'];
 
 const OptionalField = { sequence: 1, time: 2, reason: 3, dataSet: 4, reference: 5, overflow: 6, entryId: 7, revision: 8, segmentation: 9 };
 const TriggerOption = { dataChange: 1, qualityChange: 2 };
 const TimeQuality = { clockFailure: 0x40, notSynchronized: 0x20 };
+
+let nextSequence = Date.now();          // greater than any number given before a restart
 
 function parseAddress(address) {
     const match = ADDRESS_REGEX.exec(String(address || '').trim());
@@ -172,6 +186,16 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
     const reportWarnings = new Map();       // request name -> last warning
     let updates = Promise.resolve();
 
+    let journal = null;             // events of the tags that record their changes, null until the file is read
+    let journalLines = 0;           // lines of the file, written again when most of them are old
+    let journalCut = false;         // the last line of the file is not complete
+    const journalKeys = new Set();
+    const lastStates = new Map();   // tagId -> last value, kept between connections
+    let records = null;             // record name -> summary, null until the folder is read
+    let checkingRecords = false;
+    let recordsCheckedAt = 0;
+    const recordErrors = new Map();
+
     this.connect = async function () {
         const attempt = ++generation;
         if (client) {
@@ -252,6 +276,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             if (waiting.length && attempt === generation && Date.now() >= waitingUntil) {
                 await _runReportRequests(current, waiting);
             }
+            _copyRecords(current);
             if (attempt === generation && connected) {
                 lastTimestampValue = Date.now();
                 if (lastStatus !== 'connect-ok') {
@@ -273,6 +298,8 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         tagErrors = {};
         tagMap = {};
         objects = new Map();
+        records = null;
+        recordsCheckedAt = 0;
         for (const id in data.tags) {
             const target = parseAddress(data.tags[id].address);
             if (!target) {
@@ -322,6 +349,40 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
     };
 
     /**
+     * Events after a sequence number, in the order received: [{ sequence, id, time, value, phases }], id is the tag.
+     * An event buffered by the device has the time when it happened. The numbers go on after a restart.
+     */
+    this.getEvents = (after = 0) => _getJournal().filter(event => event.sequence > after);
+
+    /**
+     * Report control blocks enabled and those that failed, last check of the records and its error
+     */
+    this.getState = () => ({
+        connected,
+        reports: [...reports.values()].map(({ key, dataSet }) => ({ block: key, dataSet })),
+        reportErrors: [...reportWarnings.values()],
+        recordsCheckedAt: recordsCheckedAt || null,
+        recordErrors: [...recordErrors.values()]
+    });
+
+    /**
+     * Disturbance records copied from the device, the last one first: [{ name, time, duration, rate, peaks, active }]
+     */
+    this.getRecords = () => [..._getRecords().values()].sort((a, b) => b.time - a.time);
+
+    /**
+     * Samples of a record { times, analogs, digitals, ... } and its files { cfg, dat } in base64, null if it does not exist
+     */
+    this.getRecord = function (name, withFiles) {
+        if (!_getRecords().has(name)) {
+            return null;
+        }
+        const [cfg, dat] = _readRecordFiles(name);
+        const record = { name, ...comtrade.parseRecord(cfg, dat, { localTime: _getOptions().recordsLocalTime }) };
+        return withFiles ? { ...record, files: { cfg: cfg.toString('base64'), dat: dat.toString('base64') } } : record;
+    };
+
+    /**
      * Children of a node of the device model, a leaf has the tag address as id
      */
     this.browse = async function (node) {
@@ -367,7 +428,9 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             timeout: parseInt(options.timeout, 10) || 5000,
             reports: String(options.reports || '').split(/[\s,;]+/).filter(Boolean),
             createDataSets: options.createDataSets === true,
-            keepInvalid: options.keepInvalid === true
+            keepInvalid: options.keepInvalid === true,
+            recordsFolder: String(options.recordsFolder || '').trim().replace(/(.)\/+$/, '$1'),
+            recordsLocalTime: options.recordsLocalTime === true
         };
     }
 
@@ -463,7 +526,6 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
      * Compose the tags of a data object from its leaves, return those to save in the history
      */
     async function _updateTags(object, tagIds, timestamp, error, { exactTime, newEvent } = {}) {
-        const { keepInvalid } = _getOptions();
         const toDaq = {};
         for (const id of tagIds) {
             const tag = tagMap[id];
@@ -472,8 +534,11 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             _setTagError(id, error || (leaf ? null : 'not found on the device'));
             let raw = leaf ? toTagValue(leaf, path, tag.type) : null;
             const quality = siblingOf(object.leaves, path, 'q');
-            if (!keepInvalid && quality && !/\$[qt]$/.test(path) && validityOf(quality.value) === 'invalid') {
+            if (!/\$[qt]$/.test(path) && _isDiscarded(quality)) {
                 raw = null;
+            }
+            if (!newEvent && !exactTime) {
+                _addState(tag, raw, _eventTime(siblingOf(object.leaves, path, 't'), null, Date.now()), object.leaves);
             }
             const entry = await _composeEntry(tag, raw, varsValue[id], timestamp, exactTime);
             const toSave = deviceUtils.tagDaqToSave(entry, timestamp) || (newEvent && entry.daq && entry.daq.enabled && entry.daq.changed);
@@ -820,6 +885,9 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
                 const newEvent = event && raw !== null && object.reported.get(id) !== raw;
                 object.reported.set(id, raw);
                 const time = event ? _eventTime(siblingOf(leaves, path, 't'), report.time, now) : now;
+                if (newEvent && !_isDiscarded(quality)) {
+                    _addEvent(tagMap[id], raw, time, leaves);
+                }
                 if (now - time > HISTORY_AGE) {
                     await _saveOldEvent(tagMap[id], leaves, quality, time);
                 } else {
@@ -850,6 +918,192 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         return value - now > CLOCK_AHEAD ? now : value;
     }
 
+    const _isDiscarded = quality => !!quality && validityOf(quality.value) === 'invalid' && !_getOptions().keepInvalid;
+
+    /* ---- events for the scripts ---- */
+
+    const _isEventTag = ({ id, target }) => {
+        const daq = data.tags[id].daq;
+        return target.object.split('$')[1] === 'ST' && !!daq && daq.enabled && daq.changed;
+    };
+
+    const _dataPath = () => runtime && runtime.settings && runtime.settings.workDir
+        ? join(runtime.settings.workDir, 'devices', String(data.id).replace(/[^\w-]/g, '_')) : null;
+
+    const _eventKey = ({ id, time, value }) => [id, time, value].join();
+
+    function _getJournal() {
+        if (journal) {
+            return journal;
+        }
+        const file = _dataPath() && join(_dataPath(), EVENTS_FILE);
+        const content = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        const lines = content.split('\n').filter(Boolean);
+        journal = [];
+        journalLines = lines.length;
+        journalCut = !!content && !content.endsWith('\n');
+        const last = new Map();
+        for (const line of lines.slice(-MAX_EVENTS)) {
+            try {
+                const event = { sequence: nextSequence++, ...JSON.parse(line) };
+                journal.push(event);
+                journalKeys.add(_eventKey(event));
+                if (!last.has(event.id) || last.get(event.id).time <= event.time) {
+                    last.set(event.id, event);
+                }
+            } catch (err) {
+                logger.warn(`'${data.name}' event ignored: ${err.message}`);        // a line cut by a power failure
+            }
+        }
+        last.forEach(({ value }, id) => lastStates.has(id) || lastStates.set(id, value));
+        return journal;
+    }
+
+    /**
+     * A poll finds the changes without a report, the first value of a tag is not a change
+     */
+    function _addState(tag, raw, time, leaves) {
+        if (raw === null || !_isEventTag(tag)) {
+            return;
+        }
+        _getJournal();
+        if (lastStates.has(tag.id) && lastStates.get(tag.id) !== raw) {
+            _addEvent(tag, raw, time, leaves);
+        }
+        lastStates.set(tag.id, raw);
+    }
+
+    function _addEvent(tag, raw, time, leaves) {
+        if (!_isEventTag(tag)) {
+            return;
+        }
+        const events = _getJournal();
+        const event = { id: tag.id, time, value: raw };
+        const key = _eventKey(event);
+        if (journalKeys.has(key)) {
+            return;         // the same change, seen by a poll and by a report
+        }
+        const parent = tag.target.path.split('$').slice(0, -1).join('$');
+        const phases = Object.keys(PHASES).filter(name => (leaves.get(`${parent}$${name}`) || {}).value === true).map(name => PHASES[name]).join('');
+        if (phases) {
+            event.phases = phases;
+        }
+        lastStates.set(tag.id, raw);
+        journalKeys.add(key);
+        events.push({ sequence: nextSequence++, ...event });
+        if (events.length > MAX_EVENTS) {
+            journalKeys.delete(_eventKey(events.shift()));
+        }
+        _writeEvent(event);
+    }
+
+    function _writeEvent(event) {
+        const folder = _dataPath();
+        if (!folder) {
+            return;
+        }
+        try {
+            const file = join(folder, EVENTS_FILE);
+            fs.mkdirSync(folder, { recursive: true });
+            if (++journalLines > 2 * MAX_EVENTS) {
+                fs.writeFileSync(file + '.tmp', journal.map(({ sequence, ...rest }) => JSON.stringify(rest) + '\n').join(''));
+                fs.renameSync(file + '.tmp', file);
+                journalLines = journal.length;
+            } else {
+                fs.appendFileSync(file, (journalCut ? '\n' : '') + JSON.stringify(event) + '\n');
+            }
+            journalCut = false;
+        } catch (err) {
+            logger.error(`'${data.name}' event not written: ${err.message}`);
+        }
+    }
+
+    /* ---- disturbance records ---- */
+
+    const _recordsPath = () => _dataPath() && join(_dataPath(), 'records');
+
+    function _readRecordFiles(name) {
+        return ['.cfg', '.dat'].map(extension => fs.readFileSync(join(_recordsPath(), name + extension)));
+    }
+
+    function _addRecord(name, cfg, dat) {
+        const record = comtrade.parseRecord(cfg, dat, { localTime: _getOptions().recordsLocalTime });
+        records.set(name, { name, ...comtrade.summarize(record) });
+    }
+
+    function _getRecords() {
+        const folder = _recordsPath();
+        if (!records) {
+            records = new Map();
+            const files = folder && fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+            for (const name of files.filter(file => file.endsWith('.cfg')).map(file => file.slice(0, -4))) {
+                try {
+                    _addRecord(name, ..._readRecordFiles(name));
+                } catch (err) {
+                    logger.warn(`'${data.name}' record ${name} ignored: ${err.message}`);
+                }
+            }
+        }
+        return records;
+    }
+
+    /**
+     * Copy the new records, in the background: the requests take turns with those of the polling
+     */
+    async function _copyRecords(current) {
+        const { recordsFolder } = _getOptions();
+        if (!recordsFolder || !_recordsPath() || checkingRecords || Date.now() - recordsCheckedAt < RECORDS_PERIOD) {
+            return;
+        }
+        checkingRecords = true;
+        try {
+            const files = await current.getFiles(recordsFolder);
+            const names = files.map(({ name }) => RECORD_REGEX.exec(name.split(/[\\/]/).pop())).filter(Boolean);
+            recordErrors.delete('');
+            for (const [file, name] of names.filter(([, name]) => !_getRecords().has(name)).reverse()) {
+                try {
+                    await _copyRecord(current, `${recordsFolder.replace(/\/$/, '')}/${file}`, name);
+                    recordErrors.delete(name);
+                } catch (err) {
+                    if (!current.connected) {
+                        return;
+                    }
+                    _warnRecord(name, err);         // tried again: the device may be writing it
+                }
+            }
+        } catch (err) {
+            if (current.connected) {
+                _warnRecord('', err);
+            }
+        } finally {
+            checkingRecords = false;
+            recordsCheckedAt = current.connected ? Date.now() : 0;
+        }
+    }
+
+    async function _copyRecord(current, file, name) {
+        const cfg = await current.readFile(file);
+        const extension = file.slice(-4) === '.CFG' ? '.DAT' : '.dat';
+        const dat = await current.readFile(file.slice(0, -4) + extension);
+        comtrade.parseRecord(cfg, dat);             // only complete records are kept
+        const folder = _recordsPath();
+        fs.mkdirSync(folder, { recursive: true });
+        for (const [suffix, content] of [['.dat', dat], ['.cfg', cfg]]) {       // the configuration last: with it the record is complete
+            const target = join(folder, name + suffix);
+            fs.writeFileSync(target + '.tmp', content);
+            fs.renameSync(target + '.tmp', target);
+        }
+        _addRecord(name, cfg, dat);
+        logger.info(`'${data.name}' record copied: ${file}`, true);
+    }
+
+    function _warnRecord(name, err) {
+        if (recordErrors.get(name) !== err.message) {
+            recordErrors.set(name, err.message);
+            logger.warn(`'${data.name}' ${name ? `record ${name}` : 'records'} not copied: ${err.message}`);
+        }
+    }
+
     /**
      * Event buffered by the device while offline: saved if the tag records its changes, the current value stays
      */
@@ -858,8 +1112,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         const daq = data.tags[tag.id].daq;
         const leaf = leaves.get(path);
         const raw = leaf ? toTagValue(leaf, path, tag.type) : null;
-        const invalid = !_getOptions().keepInvalid && quality && validityOf(quality.value) === 'invalid';
-        if (raw !== null && !invalid && daq && daq.enabled && daq.changed) {
+        if (raw !== null && !_isDiscarded(quality) && daq && daq.enabled && daq.changed) {
             _saveDaq({ [tag.id]: await _composeEntry(tag, raw, null, time, true) });
         }
     }

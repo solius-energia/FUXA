@@ -548,6 +548,10 @@ export class Iec61850Options {
     createDataSets = false;
     /** Keep the values that the device marks as invalid */
     keepInvalid = false;
+    /** Folder of the COMTRADE records on the device, copied to the server. Empty: not copied */
+    recordsFolder = '';
+    /** The time in the records is the local time of the server, not UTC */
+    recordsLocalTime = false;
 }
 
 export enum ModbusOptionType {

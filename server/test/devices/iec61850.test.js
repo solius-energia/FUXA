@@ -2,9 +2,13 @@
 
 const assert = require('node:assert/strict');
 const EventEmitter = require('node:events');
+const fs = require('node:fs');
 const net = require('node:net');
+const os = require('node:os');
+const { join } = require('node:path');
 const driver = require('../../runtime/devices/iec61850');
 const { MmsClient, _test: ber } = require('../../runtime/devices/iec61850/mms');
+const { parseRecord, summarize } = require('../../runtime/devices/iec61850/comtrade');
 
 const { tlv, berInteger, parse, encodeData, decodeData } = ber;
 const { parseAddress, toAddress, parseReport, toTagValue } = driver._test;
@@ -34,6 +38,26 @@ const T = { bool: [0x83], bits: size => [0x84, berInteger(-size)], uint: [0x86, 
 const typeOf = spec => Array.isArray(spec) ? tlv(...spec)
     : tlv(0xa2, tlv(0xa1, ...Object.entries(spec).map(([name, item]) => tlv(0x30, tlv(0x80, text(name)), tlv(0xa1, typeOf(item))))));
 
+/** Record of 4 samples at 1 kHz, the trigger is at the third: voltage in secondary values, digital 17 on at the end */
+function comtrade(format = 'BINARY') {
+    const cfg = ['STATION,7,1999', '19,2A,17D', '1,Va,A,,V,0.5,0,0,-32767,32767,200,2,S', '2,Ia,A,,A,1,1,0,-32767,32767,20,1,P',
+        ...Array.from({ length: 17 }, (_, index) => `${index + 1},D${index + 1} ,,,0`), '60', '1', '1000,4',
+        '24/12/2026,10:00:00.000000', '24/12/2026,10:00:00.002000', format, '1', ''].join('\r\n');
+    const samples = [[0, 0, 0], [100, 5, 0], [-200, 9, 0], [50, 0, 1]];
+    if (format === 'ASCII') {
+        return [Buffer.from(cfg), Buffer.from(samples.map(([va, ia, on], index) => [index + 1, index * 1000, va, ia, ...Array(16).fill(0), on].join()).join('\r\n'))];
+    }
+    const dat = Buffer.concat(samples.map(([va, ia, on], index) => {
+        const sample = Buffer.alloc(16);
+        sample.writeUInt32LE(index + 1, 0);
+        sample.writeInt16LE(va, 8);
+        sample.writeInt16LE(ia, 10);
+        sample.writeUInt16LE(on, 14);
+        return sample;
+    }));
+    return [Buffer.from(cfg), dat];
+}
+
 const BLOCK_TYPE = { RptID: T.text, RptEna: T.bool, DatSet: T.text, OptFlds: T.bits(10), EntryID: T.octets, ResvTms: T.uint, TrgOps: T.bits(6) };
 
 /**
@@ -46,7 +70,8 @@ class FakeRelay {
         this.writes = [];
         this.maxItems = Infinity;
         this.silent = false;
-        const eventTime = utcTime(Date.now());
+        this.eventTime = Date.now();
+        const eventTime = utcTime(this.eventTime);
         this.types = {
             'MMXU1$MX$TotW': { mag: { f: T.float }, q: T.bits(13), t: T.time },
             'XCBR1$ST$Pos': { stVal: T.bits(2), q: T.bits(13), t: T.time },
@@ -65,6 +90,8 @@ class FakeRelay {
             'LLN0$BR$brcbFree01': block('', false, ''), 'LLN0$BR$brcbFree02': block('', false, '') };
         this.dataSets = new Map([['LLN0$dsEv', ['PDOP1$ST$Op', 'XCBR1$ST$Pos']]]);
         this.refuseDataSets = false;
+        this.files = new Map();
+        this.opened = new Map();
         this.server = net.createServer(socket => this._onSocket(socket));
     }
 
@@ -160,13 +187,35 @@ class FakeRelay {
     _service({ tag, content }) {
         const item = specification => parse(specification.content)[1].content.toString('latin1');
         const list = variables => parse(variables.content).map(variable => item(parse(parse(variable.content)[0].content)[0]));
-        const fields = parse(content);
+        const fields = tag > 0x9f00 && tag < 0xa000 ? [] : parse(content);
         if (tag === 0xa1) {
             const after = fields[2] ? fields[2].content.toString('latin1') : '';
             const all = parse(fields[0].content)[0].content[0] === 9 ? ['IED1PROT'] : this._names();
             const left = all.filter(name => name > after);
             const page = left.slice(0, 7);
             return tlv(0xa1, tlv(0xa0, ...page.map(name => tlv(0x1a, text(name)))), tlv(0x81, [left.length > page.length ? 0xff : 0]));
+        }
+        if (tag === 0xbf4d) {
+            const [folder, after] = [0xa0, 0xa1].map(key => fields.find(field => field.tag === key)).map(field => field && parse(field.content)[0].content.toString());
+            const names = [...this.files.keys()].filter(name => name.startsWith(folder + '/') && (!after || name > after)).sort();
+            const page = names.slice(0, 3);
+            return names.length || after ? tlv(0xbf4d, tlv(0xa0, tlv(0x30, ...page.map(name =>
+                tlv(0x30, tlv(0xa0, tlv(0x19, text(name))), tlv(0xa1, tlv(0x80, berInteger(this.files.get(name).length))))))),
+            tlv(0x81, [names.length > page.length ? 0xff : 0])) : null;
+        }
+        if (tag === 0xbf48) {
+            const content = this.files.get(parse(fields[0].content)[0].content.toString());
+            this.opened.set(1, { content, position: 0 });
+            return content && tlv(0xbf48, tlv(0x80, [1]), tlv(0xa1, tlv(0x80, berInteger(content.length))));
+        }
+        if (tag === 0x9f49) {
+            const file = this.opened.get(content[0]);
+            const part = file.content.subarray(file.position, file.position += 40);
+            return tlv(0xbf49, tlv(0x80, part), ...(file.position < file.content.length ? [] : [tlv(0x81, [0])]));
+        }
+        if (tag === 0x9f4a) {
+            this.opened.delete(content[0]);
+            return tlv(0x9f4a);
         }
         if (tag === 0xac) {
             const members = this.dataSets.get(item(fields[0]));
@@ -222,7 +271,7 @@ class FakeRelay {
 }
 
 describe('IEC 61850 driver', () => {
-    let relay, devices, warnings, saved;
+    let relay, devices, warnings, saved, workDir;
 
     const TAGS = {
         power: ['MMXU1.TotW.mag.f[MX]', 'Number'],
@@ -235,6 +284,7 @@ describe('IEC 61850 driver', () => {
         devices = [];
         warnings = [];
         saved = [];
+        workDir = fs.mkdtempSync(join(os.tmpdir(), 'fuxa-iec61850-'));
         relay = new FakeRelay();
         await relay.listen();
     });
@@ -252,7 +302,7 @@ describe('IEC 61850 driver', () => {
                 [id, { id, name: id, address: 'IED1PROT/' + address, type, daq: { enabled: true, changed: true, interval: 0 } }]))
         };
         const logger = { info: () => { }, warn: message => warnings.push(message), error: () => { } };
-        const device = driver.create(data, logger, new EventEmitter(), null, {});
+        const device = driver.create(data, logger, new EventEmitter(), null, { settings: { workDir } });
         device.load(data);
         device.bindAddDaq(values => Object.values(values).forEach(({ id, value, timestamp, exactTime }) => saved.push({ id, value, timestamp, exactTime })));
         devices.push(device);
@@ -415,6 +465,130 @@ describe('IEC 61850 driver', () => {
         await until(() => saved.length);
         assert.deepEqual(saved, [{ id: 'trip', value: true, timestamp: time, exactTime: true }]);
         assert.equal(value(device, 'trip'), false);
+    });
+
+    describe('events for the scripts', () => {
+        const event = ({ id, time, value: state }) => ({ id, time, value: state });
+
+        it('has each change once, also those between two polls', async () => {
+            const device = await open({ reports: '*' });
+            assert.deepEqual(device.getEvents(), []);
+            const time = Date.now() - 3000;
+            const on = [{ type: 'boolean', value: true }, GOOD, utcTime(time)];
+            relay.values['PDOP1$ST$Op'] = on;
+            await device.polling();
+            relay.sendReport('ev02', [[0, on]]);
+            relay.sendReport('ev02', [[0, [{ type: 'boolean', value: false }, GOOD, utcTime(time + 20)]]], { entry: 2 });
+            relay.sendReport('ev02', [[1, [bits('01'), GOOD, utcTime(time + 5)]]], { entry: 3 });
+            await until(() => value(device, 'position') === 1);
+            const events = device.getEvents();
+            assert.deepEqual(events.map(event), [{ id: 'trip', time, value: true }, { id: 'trip', time: time + 20, value: false }, { id: 'position', time: time + 5, value: 1 }]);
+            assert.deepEqual(device.getEvents(events[1].sequence), [events[2]]);
+        });
+
+        it('keeps the events after a restart and finds the changes in between', async () => {
+            const time = Date.now() - 3000;
+            const first = await open({ reports: '*' });
+            relay.sendReport('ev02', [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(time)]]]);
+            await until(() => first.getEvents().length);
+            await first.disconnect();
+            const [folder] = fs.readdirSync(join(workDir, 'devices'));
+            const file = join(workDir, 'devices', folder, 'events.jsonl');
+            fs.appendFileSync(file, '{"id":"tr');
+            const second = await open();
+            await until(() => second.getEvents().length === 2);
+            const events = second.getEvents();
+            assert.deepEqual(events.map(event), [{ id: 'trip', time, value: true }, { id: 'trip', time: relay.eventTime, value: false }]);
+            assert.ok(events[0].sequence >= first.getEvents()[0].sequence);
+            assert.equal(warnings.filter(message => message.includes('event ignored')).length, 1);
+            assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8').trim().split('\n').at(-1)), { id: 'trip', time: relay.eventTime, value: false });
+        });
+
+        it('has the phases of a protection', async () => {
+            relay.types['PDOP1$ST$Op'] = { general: T.bool, phsA: T.bool, phsB: T.bool, neut: T.bool, q: T.bits(13), t: T.time };
+            const phases = (...states) => [...states.map(on => ({ type: 'boolean', value: on })), GOOD, utcTime(Date.now())];
+            relay.values['PDOP1$ST$Op'] = phases(false, false, false, false);
+            const device = await open();
+            relay.values['PDOP1$ST$Op'] = phases(true, true, false, true);
+            await device.polling();
+            assert.deepEqual(device.getEvents().map(({ value: state, phases: list }) => [state, list]), [[true, 'AN']]);
+            assert.deepEqual(device.getState().reports, []);
+        });
+
+        it('has the changes seen by polling, also those while offline', async () => {
+            const device = await open();
+            relay.dropAll();
+            await until(() => value(device, 'trip') === null);
+            const time = Date.now() - 1000;
+            relay.values['PDOP1$ST$Op'] = [{ type: 'boolean', value: true }, GOOD, utcTime(time)];
+            relay.values['MMXU1$MX$TotW'][0] = [float(7)];
+            await device.connect();
+            await until(() => value(device, 'trip') === true);
+            assert.deepEqual(device.getEvents().map(event), [{ id: 'trip', time, value: true }]);
+        });
+
+        it('has an event buffered while offline with its own time, and not those of invalid quality', async () => {
+            const device = await open({ reports: '*' });
+            const time = Date.now() - 600000;
+            relay.sendReport('ev02', [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(time)]], [1, [bits('01'), INVALID, utcTime(time)]]]);
+            await until(() => device.getEvents().length);
+            assert.deepEqual(device.getEvents().map(event), [{ id: 'trip', time, value: true }]);
+        });
+    });
+
+    describe('disturbance records', () => {
+        const TIME = Date.UTC(2026, 11, 24, 10, 0, 0, 2);
+        const put = (name, [cfg, dat]) => {
+            relay.files.set(`/COMTRADE/${name}.cfg`, cfg);
+            relay.files.set(`/COMTRADE/${name}.dat`, dat);
+        };
+
+        it('reads the samples in primary values, in each format', () => {
+            for (const format of ['BINARY', 'ASCII']) {
+                const record = parseRecord(...comtrade(format));
+                assert.deepEqual(record.times, [-2, -1, 0, 1]);
+                assert.deepEqual(record.analogs.map(({ name, values }) => [name, values]), [['Va', [0, 5000, -10000, 2500]], ['Ia', [1, 6, 10, 1]]]);
+                assert.deepEqual(record.digitals[16], { name: 'D17', values: [0, 0, 0, 1] });
+                assert.deepEqual(summarize(record), { station: 'STATION', time: TIME, duration: 4, rate: 1000,
+                    peaks: [{ name: 'Va', unit: 'V', peak: 10000 }, { name: 'Ia', unit: 'A', peak: 10 }], active: ['D17'] });
+            }
+            const [cfg, dat] = comtrade();
+            assert.equal(parseRecord(cfg, dat, { localTime: true }).trigger, new Date(2026, 11, 24, 10, 0, 0, 2).getTime());
+            assert.throws(() => parseRecord(cfg, dat.subarray(16)), /incomplete/);
+            assert.throws(() => parseRecord(Buffer.from('no'), dat), /invalid/);
+        });
+
+        it('copies the new records, only once', async () => {
+            put('0001', comtrade());
+            put('0002', comtrade('ASCII'));
+            const device = await open({ recordsFolder: '/COMTRADE/' });
+            await until(() => device.getRecords().length === 2);
+            assert.deepEqual(device.getRecords().map(({ name, time }) => [name, time]).sort(), [['0001', TIME], ['0002', TIME]]);
+            assert.equal(relay.opened.size, 0);
+            assert.deepEqual(relay.writes, []);
+            relay.files.clear();
+            const other = await open({});           // from the copies on the server
+            assert.equal(other.getRecords().length, 2);
+            assert.equal(other.getRecord('0001').analogs[0].values[2], -10000);
+            assert.equal(other.getRecord('0001', true).files.cfg, comtrade()[0].toString('base64'));
+            assert.equal(other.getRecord('../0001'), null);
+        });
+
+        it('leaves an incomplete record for later and keeps reading the values', async () => {
+            const [cfg, dat] = comtrade();
+            put('0001', [cfg, dat.subarray(16)]);
+            const device = await open({ recordsFolder: '/COMTRADE' });
+            await until(() => warnings.some(message => /0001 not copied: incomplete/.test(message)));
+            assert.deepEqual(device.getRecords(), []);
+            await device.polling();
+            assert.equal(value(device, 'position'), 2);
+        });
+
+        it('warns when the device has no such folder', async () => {
+            const device = await open({ recordsFolder: '/OTHER' });
+            await until(() => warnings.some(message => /records not copied/.test(message)));
+            assert.ok(device.isConnected());
+        });
     });
 
     describe('with its own data sets', () => {

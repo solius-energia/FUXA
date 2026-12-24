@@ -310,12 +310,13 @@ function HTTPclient(_data, _logger, _events, _runtime) {
             for (var i = 0; i < reqdata.length; i++) {
                 const id = reqdata[i].id;
                 if (id) {
-                    if (!data.tags[id]) {
-                        newItems++;
-                    } else {
-                        reqdata[i].daq = data.tags[id].daq;
-                    }
                     requestItemsMap[id] = [reqdata[i]];
+                    if (!data.tags[id]) {
+                        // only listed for the editor: the id may be a tag of another device, its value must not be replaced
+                        newItems++;
+                        continue;
+                    }
+                    reqdata[i].daq = data.tags[id].daq;
                     reqdata[i].changed = varsValue[id] && reqdata[i].value !== varsValue[id].value;
                     if (!utils.isNullOrUndefined(reqdata[i].value)) {
                         reqdata[i].value = await deviceUtils.tagValueCompose(reqdata[i].value, varsValue[id] ? varsValue[id].value : null, data.tags[id], runtime);

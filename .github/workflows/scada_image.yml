@@ -44,6 +44,7 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:1881/api/settings >/dev/null && break; sleep 2; done
           curl -sf http://127.0.0.1:1881/api/settings >/dev/null || { docker logs fuxa; exit 1; }
           curl -sf http://127.0.0.1:1881/ | grep -q '<app-root'
+          docker exec -w /usr/src/app/FUXA/server fuxa node -e "require('modbus-serial')"
 
       - uses: docker/login-action@v3
         with:

@@ -9,6 +9,10 @@ const utils = require('../../utils');
 const deviceUtils = require('../device-utils');
 const net = require("net");
 const TOKEN_LIMIT = 100;
+const MAX_READ_FAILURES = 2;                    // Consecutive failed readings before the values of a block are cleared
+const MAX_READ_TIMEOUTS = 2;                    // Consecutive timeouts before the rest of the polling cycle is skipped
+const SHARED_CONNECT_TIMEOUT = 5000;            // Time to open a shared connection (ms)
+const SILENT_CONNECTION_TIMEOUT = 15000;        // Time without any answer before the connection is renewed (ms)
 const Mutex = require("async-mutex").Mutex;
 
 function MODBUSclient(_data, _logger, _events, _runtime) {
@@ -24,6 +28,7 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
     var mixItemsMap = {};               // Map the fragmented Signale { key = start address, value = MemoryItems }
     var overloading = 0;                // Overloading counter to mange the break connection
     var lastTimestampValue;             // Last Timestamp of asked values
+    var lastAnswer = 0;                 // Last Timestamp of any answer, also of a modbus exception
     var type;
     var runtime = _runtime;             // Access runtime config such as scripts
 
@@ -59,6 +64,7 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                                 // set a timout for requests default is null (no timeout)
                                 client.setTimeout(data.property.timeout || 2000);
                                 logger.info(`'${data.name}' connected!`, true);
+                                _setLastAnswer();
                                 _emitStatus('connect-ok');
                                 resolve();
                             }
@@ -145,23 +151,36 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
     this._polling = async function () {
         if (_checkWorking(true)) {
             var readVarsfnc = [];
-            if (!data.property.options) {
-                for (var memaddr in memory) {
-                    var tokenizedAddress = parseAddress(memaddr);
+            let readOk = 0;
+            let timeouts = 0;
+            for (const { address, block } of _getPollingBlocks()) {
+                const items = Object.values(block.Items);
+                let failed = timeouts >= MAX_READ_TIMEOUTS;     // the device is silent, don't wait for every block
+                if (!failed) {
                     try {
-                        readVarsfnc.push(await _readMemory(parseInt(tokenizedAddress.address), memory[memaddr].Start, memory[memaddr].MaxSize, Object.values(memory[memaddr].Items)));
-                        readVarsfnc.push(await delay(data.property.delay || 10));
+                        readVarsfnc.push(await _readMemory(address, block.Start, block.MaxSize, items));
+                        block.failures = 0;
+                        timeouts = 0;
+                        readOk++;
+                        _setLastAnswer();
                     } catch (err) {
                         logger.error(`'${data.name}' _readMemory error! ${formatError(err)}`);
+                        failed = true;
+                        if (err?.modbusCode) {
+                            timeouts = 0;
+                            _setLastAnswer();
+                        } else {
+                            timeouts++;
+                        }
                     }
+                    await delay(data.property.delay || 10);
                 }
-            } else {
-                for (var memaddr in mixItemsMap) {
-                    try {
-                        readVarsfnc.push(await _readMemory(getMemoryAddress(parseInt(memaddr), false), mixItemsMap[memaddr].Start, mixItemsMap[memaddr].MaxSize, Object.values(mixItemsMap[memaddr].Items)));
-                        readVarsfnc.push(await delay(data.property.delay || 10));
-                    } catch (err) {
-                        logger.error(`'${data.name}' _readMemory error! ${formatError(err)}`);
+                if (failed) {
+                    block.failures = (block.failures || 0) + 1;
+                    if (block.failures >= MAX_READ_FAILURES) {
+                        // don't show the last value as if it was still valid
+                        items.forEach(item => { item.rawValue = null; item.changed = false; });
+                        readVarsfnc.push(items);
                     }
                 }
             }
@@ -172,7 +191,9 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                 _checkWorking(false);
                 if (result.length) {
                     let varsValueChanged = await _updateVarsValue(result);
-                    lastTimestampValue = new Date().getTime();
+                    if (readOk) {
+                        lastTimestampValue = new Date().getTime();
+                    }
                     _emitValues(varsValue);
                     if (this.addDaq && !utils.isEmptyObject(varsValueChanged)) {
                         this.addDaq(varsValueChanged, data.name, data.id);
@@ -180,8 +201,19 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                 } else {
                     // console.error('then error');
                 }
-                if (lastStatus !== 'connect-ok') {
-                    _emitStatus('connect-ok');
+                if (readOk) {
+                    if (lastStatus !== 'connect-ok') {
+                        _emitStatus('connect-ok');
+                    }
+                } else if (result.length) {
+                    if (lastStatus !== 'connect-error') {
+                        _emitStatus('connect-error');
+                    }
+                    if (Date.now() - _getLastAnswer() > SILENT_CONNECTION_TIMEOUT) {
+                        // the peer is gone without closing the connection: drop it so that the device connects again
+                        logger.warn(`'${data.name}' no answer, the connection will be renewed`);
+                        client.destroy(() => { });
+                    }
                 }
             } catch (reason) {
                 if (reason) {
@@ -254,7 +286,8 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                 var adr = parseInt(key);        // tag address
                 let lastAdrSize = adr + stepsMap[key].size;
                 let offset = stepsMap[key].offset;
-                if (nextAdr < adr) {
+                const sameToken = Math.trunc(offset / TOKEN_LIMIT) === Math.trunc((lastStart - getMemoryAddress(lastStart, false)) / TOKEN_LIMIT);
+                if (nextAdr < adr || !sameToken) {
                     // to fragment then new range
                     lastStart = adr;
                     let mits = new MemoryItems();
@@ -266,10 +299,10 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                     mixItemsMap[lastStart] = mits;
                 } else if (mixItemsMap[lastStart]) {
                     // to attach of exist range
-                    mixItemsMap[lastStart].MaxSize = lastAdrSize - lastStart;
+                    mixItemsMap[lastStart].MaxSize = Math.max(mixItemsMap[lastStart].MaxSize, lastAdrSize - lastStart);
                     mixItemsMap[lastStart].Items = getMemoryItems(memory[lastMemAdr].Items, mixItemsMap[lastStart].Start, mixItemsMap[lastStart].MaxSize);
                 }
-                nextAdr = adr + stepsMap[key].size;
+                nextAdr = Math.max(nextAdr, lastAdrSize);
             } catch (err) {
                 logger.error(`'${data.name}' load error! ${err}`);
             }
@@ -447,6 +480,42 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
     }
 
     /**
+     * Get the open socket shared between the devices with the same address, a closed one is replaced
+     */
+    const _openSharedSocket = function (host, port, callback) {
+        const key = data.property.address;
+        if (data.property.socketReuse === ModbusReuseModeType.ReuseSerial && !runtime.socketMutex.has(key)) {
+            runtime.socketMutex.set(key, new Mutex());
+        }
+        let socket = runtime.socketPool.get(key);
+        // a new socket is 'pending' but its readyState is already 'open'
+        const usable = socket && !socket.destroyed && (socket.connecting || (!socket.pending && socket.readyState === 'open'));
+        if (!usable) {
+            socket = new net.Socket();
+            socket.setMaxListeners(0);          // every device adds its own listeners
+            socket.on('error', () => { });      // reported by the listeners of the devices
+            runtime.socketPool.set(key, socket);
+            socket.connect({ host, port });
+        }
+        if (!socket.connecting) {
+            return callback(null, socket);
+        }
+        const done = function (err) {
+            clearTimeout(timer);
+            socket.off('connect', onConnect);
+            socket.off('error', done);
+            socket.off('close', onClose);
+            callback(err, socket);
+        };
+        const onConnect = () => done(null);
+        const onClose = () => done(new Error('Connection closed'));
+        const timer = setTimeout(() => socket.destroy(new Error('Connection timed out')), Math.max(data.property.timeout || 0, SHARED_CONNECT_TIMEOUT));
+        socket.once('connect', onConnect);
+        socket.once('error', done);
+        socket.once('close', onClose);
+    }
+
+    /**
      * Connect with RTU or TCP
      */
     var _connect = function (callback) {
@@ -483,49 +552,32 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                 }
                 //reuse socket
                 if (data.property.socketReuse) {
-                    var socket;
-                    if (runtime.socketPool.has(data.property.address)) {
-                        socket = runtime.socketPool.get(data.property.address);
-                    } else {
-                        socket = new net.Socket();
-                        runtime.socketPool.set(data.property.address, socket);
-                        //init read mutex
-                        if (data.property.socketReuse === ModbusReuseModeType.ReuseSerial) {
-                            runtime.socketMutex.set(data.property.address, new Mutex())
+                    _openSharedSocket(addr, port, (err, socket) => {
+                        if (err) {
+                            return callback(err);
                         }
-                    }
-                    var openFlag = socket.readyState === "opening" || socket.readyState === "open";
-                    if (!openFlag) {
-                        socket.connect({
-                            // Default options
-                            ...{
-                                host: addr,
-                                port: port
-                            },
-                        });
-                    }
+                        try {
+                            if (data.property.connectionOption === ModbusOptionType.TcpRTUBufferedPort) {
+                                client.linkTcpRTUBuffered(socket, callback);
+                            } else if (data.property.connectionOption === ModbusOptionType.TelnetPort) {
+                                client.linkTelnet(socket, callback);
+                            } else {
+                                client.linkTCP(socket, callback);
+                            }
+                        } catch (error) {
+                            callback(error);
+                        }
+                    });
+                    return;
                 }
                 if (data.property.connectionOption === ModbusOptionType.UdpPort) {
                     client.connectUDP(addr, { port: port }, callback);
                 } else if (data.property.connectionOption === ModbusOptionType.TcpRTUBufferedPort) {
-                    if (data.property.socketReuse) {
-                        client.linkTcpRTUBuffered(runtime.socketPool.get(data.property.address), callback);
-                    } else {
-                        client.connectTcpRTUBuffered(addr, { port: port }, callback);
-                    }
+                    client.connectTcpRTUBuffered(addr, { port: port }, callback);
                 } else if (data.property.connectionOption === ModbusOptionType.TelnetPort) {
-                    if (data.property.socketReuse) {
-                        client.linkTelnet(runtime.socketPool.get(data.property.address), callback);
-                    } else {
-                        client.connectTelnet(addr, { port: port }, callback);
-                    }
+                    client.connectTelnet(addr, { port: port }, callback);
                 } else {
-                    //reuse socket
-                    if (data.property.socketReuse) {
-                        client.linkTCP(runtime.socketPool.get(data.property.address), callback);
-                    } else {
-                        client.connectTCP(addr, { port: port }, callback);
-                    }
+                    client.connectTCP(addr, { port: port }, callback);
                 }
             }
         } catch (err) {
@@ -721,6 +773,8 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
                     if (this.addDaq && deviceUtils.tagDaqToSave(tempTags[id], timestamp)) {
                         result[id] = tempTags[id];
                     }
+                } else {
+                    tempTags[id].value = null;
                 }
                 varsValue[id] = tempTags[id];
                 varsValue[id].changed = false;
@@ -769,6 +823,29 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
         return true;
     }
 
+    /**
+     * Return the blocks to read in a polling cycle
+     */
+    const _getPollingBlocks = function () {
+        if (data.property.options) {
+            return Object.entries(mixItemsMap).map(([key, block]) => ({ address: getMemoryAddress(parseInt(key), false), block }));
+        }
+        return Object.entries(memory).map(([key, block]) => ({ address: parseInt(parseAddress(key).address), block }));
+    }
+
+    /**
+     * Time of the last answer, shared between the devices that use the same socket
+     */
+    const _getSharedSocket = () => data.property.socketReuse && runtime?.socketPool?.get(data.property.address);
+    const _setLastAnswer = function () {
+        lastAnswer = Date.now();
+        const socket = _getSharedSocket();
+        if (socket) {
+            socket.lastAnswer = lastAnswer;
+        }
+    }
+    const _getLastAnswer = () => _getSharedSocket()?.lastAnswer || lastAnswer;
+
     const formatAddress = function (address, token) { return token + '-' + address; }
     const parseAddress = function (address) { return { token: address.split('-')[0], address: address.split('-')[1] }; }
     const getMemoryAddress = function (address, askey, token) {
@@ -795,6 +872,9 @@ function MODBUSclient(_data, _logger, _events, _runtime) {
         }
     }
     const convertValue = function (value, divisor, tosrc = false) {
+        if (utils.isNullOrUndefined(value)) {
+            return value;
+        }
         try {
             if (divisor && parseFloat(divisor)) {
                 if (tosrc) {

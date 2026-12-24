@@ -681,7 +681,11 @@
                         </div>
                     </div>
                     <div class="mb10 block">
-                        <div class="my-form-field inbk tac">
+                        <div class="my-form-field inbk tac" [matTooltip]="'device.property-iec61850-create-datasets-info' | translate">
+                            <span>{{'device.property-iec61850-create-datasets' | translate}}</span>
+                            <mat-slide-toggle color="primary" [(ngModel)]="iec61850Options.createDataSets"></mat-slide-toggle>
+                        </div>
+                        <div class="my-form-field inbk tac ml10">
                             <span>{{'device.property-iec61850-keep-invalid' | translate}}</span>
                             <mat-slide-toggle color="primary" [(ngModel)]="iec61850Options.keepInvalid"></mat-slide-toggle>
                         </div>

@@ -544,6 +544,8 @@ export class Iec61850Options {
     timeout = 5000;
     /** Report control blocks to enable: '*' for a free one of each group, or a list of references. Empty: polling only */
     reports = '';
+    /** Create on the device the data sets of the status tags and use a report control block without data set */
+    createDataSets = false;
     /** Keep the values that the device marks as invalid */
     keepInvalid = false;
 }

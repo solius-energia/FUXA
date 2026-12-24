@@ -2,6 +2,8 @@
  * Driver IEC 61850: MMS client for monitoring. Values are read by polling and, if enabled, updated by reports.
  * There is no control service: the driver never writes a data point. The only writes are those that
  * reserve and enable a report control block, and only when the device settings ask for reports.
+ * If the settings ask to create the data sets, a block without data set is also configured for the driver:
+ * its RptID and the name of the data set start with FUXA_, any other block or data set is left as it is.
  *
  * Tag address: <logical device>/<logical node>.<data object>.<attribute>[<functional constraint>]
  *              e.g. IED1PROT/MMXU1.TotW.mag.f[MX]
@@ -9,6 +11,7 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const utils = require('../../utils');
 const deviceUtils = require('../device-utils');
 const { MmsClient } = require('./mms');
@@ -19,9 +22,13 @@ const HIDDEN_CONSTRAINTS = new Set(['BR', 'RP', 'LG', 'GO', 'GS', 'MS', 'US', 'C
 const READ_CHUNK = 10;                  // data objects per read request
 const HISTORY_AGE = 30000;              // older report entries (buffered while offline) go to the history only
 const CLOSE_TIMEOUT = 2000;
+const OWN_PREFIX = 'FUXA_';             // report id and data sets created by this driver
+const RESERVE_TIME = 60;                // seconds a device keeps the block for this client after a lost connection
+const REPORT_RETRY = 60000;             // next attempt to enable a block in use
 const VALIDITY = ['good', 'invalid', 'reserved', 'questionable'];
 
 const OptionalField = { sequence: 1, time: 2, reason: 3, dataSet: 4, reference: 5, overflow: 6, entryId: 7, revision: 8, segmentation: 9 };
+const TriggerOption = { dataChange: 1, qualityChange: 2 };
 const TimeQuality = { clockFailure: 0x40, notSynchronized: 0x20 };
 
 function parseAddress(address) {
@@ -41,6 +48,8 @@ function toAddress(domain, path) {
 }
 
 const keyOf = (domain, item) => `${domain}/${item}`;
+
+const shortHash = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 8).toUpperCase();
 
 /**
  * Leaves of a structured value: path -> { type, value }
@@ -157,6 +166,9 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
     const lastEntries = new Map();  // buffered report control block -> last EntryID received
     const ownBlocks = new Set();    // blocks enabled before, a device keeps them reserved for this client for a while
     let reports = new Map();        // report id -> enabled control block { key, domain, item, buffered, members }
+    let waiting = [];               // report requests to try again, their block was in use
+    let waitingUntil = 0;
+    const reportWarnings = new Map();       // request name -> last warning
     let updates = Promise.resolve();
 
     this.connect = async function () {
@@ -173,6 +185,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         logger.info(`'${data.name}' try to connect ${host}:${port}`, true);
         const current = client = new MmsClient({ host, port, timeout });
         reports = new Map();
+        waiting = [];
         current.on('report', results => _enqueue(() => attempt === generation && _onReport(results)));
         current.on('close', err => {
             if (attempt === generation && connected) {
@@ -234,6 +247,9 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
                 await _readObjects(current, attempt);
             } else {
                 await current.getDomains();     // keeps the connection status right without tags
+            }
+            if (waiting.length && attempt === generation && Date.now() >= waitingUntil) {
+                await _runReportRequests(current, waiting);
             }
             if (attempt === generation && connected) {
                 lastTimestampValue = Date.now();
@@ -349,6 +365,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             port: parseInt(port, 10) || 102,
             timeout: parseInt(options.timeout, 10) || 5000,
             reports: String(options.reports || '').split(/[\s,;]+/).filter(Boolean),
+            createDataSets: options.createDataSets === true,
             keepInvalid: options.keepInvalid === true
         };
     }
@@ -490,43 +507,62 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
      * A block in use by another client is never touched. Without reports the tags are still updated by polling.
      */
     async function _enableReports(current) {
-        const { reports: configured } = _getOptions();
-        const groups = [];
+        const { reports: configured, createDataSets } = _getOptions();
+        const requests = [];
+        const addGroup = group => requests.push({ name: group.map(({ domain, item }) => keyOf(domain, item)).join(' '), run: () => _enableFirst(current, group) });
         for (const name of configured) {
             if (name === '*') {
-                groups.push(...await _findReportGroups(current));
+                (await _findReportGroups(current)).forEach(addGroup);
                 continue;
             }
             const match = REPORT_REGEX.exec(name);
             if (match) {
-                groups.push(['BR', 'RP'].map(constraint => ({ domain: match[1], item: `${match[2]}$${constraint}$${match[3]}` })));
+                addGroup(['BR', 'RP'].map(constraint => ({ domain: match[1], item: `${match[2]}$${constraint}$${match[3]}`, configured: true })));
             } else {
                 logger.warn(`'${data.name}' invalid report control block '${name}'`);
             }
         }
-        for (const group of groups) {
-            const failures = [];
-            let enabled = false;
-            for (const { domain, item } of group) {
-                try {
-                    enabled = await _enableReport(current, domain, item);
-                    break;
-                } catch (err) {
-                    if (!current.connected) {
-                        throw err;
-                    }
-                    failures.push(`${domain}/${item}: ${err.message}`);
+        if (createDataSets) {
+            for (const domain of _getDomains()) {
+                requests.push({ name: domain, run: () => _enableOwnDataSet(current, domain) });
+            }
+        }
+        await _runReportRequests(current, requests);
+    }
+
+    /**
+     * Enable the reports of each request, those with the block in use are tried again later
+     */
+    async function _runReportRequests(current, requests) {
+        const inUse = [];
+        for (const request of requests) {
+            try {
+                await request.run();
+                reportWarnings.delete(request.name);
+            } catch (err) {
+                if (!current.connected) {
+                    throw err;
+                }
+                if (err.inUse) {
+                    inUse.push(request);
+                }
+                if (reportWarnings.get(request.name) !== err.message) {
+                    reportWarnings.set(request.name, err.message);
+                    logger.warn(`'${data.name}' no report enabled, polling only (${err.message})`);
                 }
             }
-            if (!enabled && failures.length === group.length) {
-                logger.warn(`'${data.name}' no report enabled, polling only (${failures.join('; ')})`);
-            }
+        }
+        if (current === client) {
+            waiting = inUse;
+            waitingUntil = Date.now() + REPORT_RETRY;
         }
     }
 
+    const _getDomains = () => new Set([...objects.values()].map(object => object.domain));
+
     async function _findReportGroups(current) {
         const groups = new Map();
-        for (const domain of new Set([...objects.values()].map(object => object.domain))) {
+        for (const domain of _getDomains()) {
             for (const item of await _getNames(current, domain)) {
                 if (/^[^$]+\$(BR|RP)\$[^$]+$/.test(item)) {
                     const key = keyOf(domain, item.replace(/\d{2}$/, ''));      // instances have a two digit suffix
@@ -540,43 +576,199 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
     }
 
     /**
-     * Return false when the data set of the block has no tag
+     * Enable the first available block of a group
      */
-    async function _enableReport(current, domain, item) {
+    async function _enableFirst(current, group) {
+        const failures = [];
+        for (const { domain, item, configured } of group) {
+            try {
+                if (await _enableReport(current, await _readBlock(current, domain, item), configured)) {
+                    return;
+                }
+            } catch (err) {
+                if (!current.connected) {
+                    throw err;
+                }
+                failures.push(Object.assign(new Error(`${keyOf(domain, item)}: ${err.message}`), { inUse: err.inUse }));
+            }
+        }
+        if (failures.length) {
+            throw Object.assign(new Error(failures.map(err => err.message).join('; ')), { inUse: failures.some(err => err.inUse) });
+        }
+    }
+
+    async function _readBlock(current, domain, item) {
         const [result] = await current.read([{ domain, item }]);
         if (result.error) {
             throw new Error(result.error);
         }
         const fields = flatten(await _getType(current, domain, item), result, '', new Map());
-        const field = name => (fields.get(`$${name}`) || {}).value;
-        const block = { key: keyOf(domain, item), domain, item, buffered: item.split('$')[1] === 'BR' };
-        if (!field('DatSet')) {
-            throw new Error('without data set');
+        return {
+            key: keyOf(domain, item), domain, item, buffered: item.split('$')[1] === 'BR',
+            field: name => (fields.get(`$${name}`) || {}).value,
+            typeOf: name => (fields.get(`$${name}`) || {}).type
+        };
+    }
+
+    const _inUse = message => Object.assign(new Error(message), { inUse: true });
+
+    function _assertFree(block, own) {
+        if (block.field('RptEna') || (!own && (block.field('Resv') || block.field('ResvTms')))) {
+            throw _inUse('in use by another client');
         }
-        const [setDomain, setItem] = field('DatSet').split('/');
-        const members = await current.getDataSetMembers({ domain: setDomain, item: setItem });
-        block.dataSet = field('DatSet');
-        block.members = members.map(member => ({ ...member, object: String(member.item).split('$').slice(0, 3).join('$') }))
-            .map(member => ({ ...member, used: objects.has(keyOf(member.domain, member.object)) }));
-        if (!block.members.some(member => member.used)) {
+    }
+
+    /**
+     * Enable a block with its own data set, return false when the data set has no tag
+     */
+    async function _enableReport(current, block, configured) {
+        const dataSet = block.field('DatSet');
+        if (!configured && (!dataSet || String(block.field('RptID')).startsWith(OWN_PREFIX))) {
             return false;
         }
-        if (field('RptEna') || ((field('Resv') || field('ResvTms')) && !ownBlocks.has(block.key))) {
-            throw new Error('in use by another client');
+        if (!dataSet) {
+            throw new Error('without data set');
         }
-        for (const member of block.members.filter(member => member.used)) {
+        const [domain, item] = dataSet.split('/');
+        const members = await current.getDataSetMembers({ domain, item });
+        if (!members.some(member => objects.has(_objectKey(member)))) {
+            return false;
+        }
+        _assertFree(block, ownBlocks.has(block.key));
+        await _startReport(current, block, block.field('RptID') || block.key, dataSet, members);
+        return true;
+    }
+
+    const _objectKey = ({ domain, item }) => keyOf(domain, String(item).split('$').slice(0, 3).join('$'));
+
+    /**
+     * Reports of the status tags of a logical device that no other block has: the data set is created on the device
+     */
+    async function _enableOwnDataSet(current, domain) {
+        const covered = new Set([...reports.values()].flatMap(block => block.members.map(_objectKey)));
+        const members = [];
+        for (const { object } of [...objects.values()].filter(item => item.domain === domain && item.object.split('$')[1] === 'ST')) {
+            if (covered.has(keyOf(domain, object))) {
+                continue;
+            }
+            try {
+                await _getType(current, domain, object);        // one missing object and the device refuses the whole data set
+                members.push({ domain, item: object });
+            } catch (err) {
+                if (!current.connected) {
+                    throw err;
+                }
+            }
+        }
+        if (!members.length) {
+            return;
+        }
+        members.sort((a, b) => a.item < b.item ? -1 : 1);
+        const reportId = OWN_PREFIX + shortHash(`${data.id} ${domain}`);
+        const block = await _findOwnBlock(current, domain, reportId);
+        _assertFree(block, block.field('RptID') === reportId);
+        const reservation = block.buffered ? 'ResvTms' : 'Resv';
+        if (block.typeOf(reservation) && !block.field(reservation)) {
+            await _write(current, block, reservation, block.typeOf(reservation), block.buffered ? RESERVE_TIME : true).catch(() => { });     // optional
+        }
+        const configure = (name, value) => _write(current, block, name, block.typeOf(name), value).catch(err => {
+            throw new Error(`${block.key} ${name} not changed: ${err.message}`);
+        });
+        // other tags or another client, other name
+        const dataSet = { domain, item: `LLN0$${OWN_PREFIX}${shortHash([data.id, ...members.map(member => member.item)].join())}` };
+        const previous = block.field('DatSet');
+        await _createDataSet(current, dataSet, members);
+        if (block.field('RptID') !== reportId) {
+            await configure('RptID', reportId);
+        }
+        if (previous !== keyOf(domain, dataSet.item)) {
+            await configure('DatSet', keyOf(domain, dataSet.item));
+            lastEntries.delete(block.key);          // the buffer starts again
+            if (previous) {
+                await current.deleteDataSet({ domain, item: previous.slice(previous.indexOf('/') + 1) }).catch(() => { });
+            }
+        }
+        const triggers = block.field('TrgOps') || [];
+        const wanted = Object.values(TriggerOption);
+        if (wanted.some(bit => !triggers[bit])) {
+            await configure('TrgOps', Array.from({ length: 6 }, (_, bit) => triggers[bit] || wanted.includes(bit) ? 1 : 0));
+        }
+        await _startReport(current, block, reportId, keyOf(domain, dataSet.item), members);
+    }
+
+    /**
+     * The block configured before, or one without data set. The last one: a client with a fixed block usually has the first
+     */
+    async function _findOwnBlock(current, domain, reportId) {
+        let refused = false;
+        for (const constraint of ['BR', 'RP']) {
+            const free = [];
+            for (const item of (await _getNames(current, domain)).filter(name => /^LLN0\$(BR|RP)\$[^$]+$/.test(name) && name.split('$')[1] === constraint)) {
+                let block;
+                try {
+                    block = await _readBlock(current, domain, item);
+                } catch (err) {
+                    if (!current.connected) {
+                        throw err;
+                    }
+                    continue;
+                }
+                const own = block.field('RptID') === reportId;
+                const dataSet = block.field('DatSet');
+                if (own && (!dataSet || dataSet.startsWith(`${domain}/LLN0$${OWN_PREFIX}`))) {
+                    return block;
+                }
+                if (!dataSet && !block.field('RptEna') && !block.field('Resv') && !block.field('ResvTms')) {
+                    free.push(block);
+                } else {
+                    refused = true;
+                }
+            }
+            if (free.length) {
+                return free.pop();
+            }
+        }
+        throw Object.assign(new Error(`${domain}: no free report control block without data set`), { inUse: refused });
+    }
+
+    async function _createDataSet(current, dataSet, members) {
+        let existing = null;
+        try {
+            existing = await current.getDataSetMembers(dataSet);
+        } catch (err) {
+            if (!current.connected) {
+                throw err;
+            }
+        }
+        if (existing) {
+            if (existing.map(_objectKey).join() !== members.map(_objectKey).join()) {
+                throw new Error(`${keyOf(dataSet.domain, dataSet.item)} has other members`);
+            }
+            return;
+        }
+        try {
+            await current.createDataSet(dataSet, members);
+        } catch (err) {
+            throw new Error(`${keyOf(dataSet.domain, dataSet.item)} with ${members.length} members not created: ${err.message}`);
+        }
+        logger.info(`'${data.name}' data set created: ${keyOf(dataSet.domain, dataSet.item)} (${members.length})`, true);
+    }
+
+    async function _startReport(current, { key, domain, item, buffered, field }, reportId, dataSet, members) {
+        const block = { key, domain, item, buffered, dataSet };
+        block.members = members.map(member => ({ ...member, object: String(member.item).split('$').slice(0, 3).join('$') }));
+        for (const member of members.filter(member => objects.has(_objectKey(member)))) {
             await _getType(current, member.domain, member.item);
         }
-        const fieldsWanted = [OptionalField.time, OptionalField.reason, ...(block.buffered ? [OptionalField.entryId, OptionalField.overflow] : [])];
+        const fieldsWanted = [OptionalField.time, OptionalField.reason, ...(buffered ? [OptionalField.entryId, OptionalField.overflow] : [])];
         const optional = field('OptFlds') || [];
         if (fieldsWanted.some(bit => !optional[bit])) {
             await _write(current, block, 'OptFlds', 'bit-string', Array.from({ length: 10 }, (_, bit) => optional[bit] || fieldsWanted.includes(bit) ? 1 : 0))
-                .catch(err => logger.warn(`'${data.name}' ${block.key} optional fields not changed: ${err.message}`));
+                .catch(err => logger.warn(`'${data.name}' ${key} optional fields not changed: ${err.message}`));
         }
-        if (block.buffered && lastEntries.has(block.key)) {
-            await _write(current, block, 'EntryID', 'octet-string', lastEntries.get(block.key)).catch(() => { });    // no longer in the buffer: all is sent
+        if (buffered && lastEntries.has(key)) {
+            await _write(current, block, 'EntryID', 'octet-string', lastEntries.get(key)).catch(() => { });    // no longer in the buffer: all is sent
         }
-        const reportId = field('RptID') || block.key;
         reports.set(reportId, block);       // before enabling, the first report comes at once
         try {
             await _write(current, block, 'RptEna', 'boolean', true);
@@ -584,9 +776,8 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             reports.delete(reportId);
             throw err;
         }
-        ownBlocks.add(block.key);
-        logger.info(`'${data.name}' reports enabled: ${block.key} (${block.dataSet})`, true);
-        return true;
+        ownBlocks.add(key);
+        logger.info(`'${data.name}' reports enabled: ${key} (${dataSet})`, true);
     }
 
     async function _onReport(results) {

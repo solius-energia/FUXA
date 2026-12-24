@@ -1156,6 +1156,8 @@
     "device.property-iec61850-timeout": "Request timeout (ms)",
     "device.property-iec61850-reports": "Report control blocks (optional)",
     "device.property-iec61850-reports-info": "Empty: polling only. *: one free instance of each block with tags in its data set. Or a list of references separated by commas. A block in use by another client is never changed.",
+    "device.property-iec61850-create-datasets": "Events: create the data sets on the device",
+    "device.property-iec61850-create-datasets-info": "The status tags are sent by the device as soon as they change, with its time. A data set FUXA_... is created and a report block without data set is configured for it, and both stay on the device. Any other block is never changed.",
     "device.property-iec61850-keep-invalid": "Keep values marked as invalid",
     "device.property-snmp-target": "Address (IP or hostname)",
     "device.property-snmp-port": "Port",

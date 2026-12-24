@@ -1,7 +1,7 @@
 /**
  * MMS client (ISO 9506) over TCP as used by IEC 61850-8-1: TPKT, COTP, ISO session, ISO presentation, ACSE.
  * Only what a monitoring client needs: name lists, data sets, types, read, information reports,
- * and write (used for the report control blocks).
+ * write (used for the report control blocks), create and delete a data set.
  */
 
 'use strict';
@@ -345,6 +345,18 @@ class MmsClient extends EventEmitter {
             const names = name && name.tag === 0xa1 ? parse(name.content).map(part => part.content.toString('latin1')) : [];
             return { domain: names[0], item: names[1] };
         });
+    }
+
+    async createDataSet(name, members) {
+        await this._request(tlv(0xab, domainSpecific(name), variableList(members)), 0x8b);
+    }
+
+    async deleteDataSet(name) {
+        const response = await this._request(tlv(0xad, tlv(0x80, [0]), tlv(0xa1, domainSpecific(name))), 0xad);
+        const deleted = child(response, 0x81);
+        if (!deleted || !readUnsigned(deleted.content)) {
+            throw new Error('data set not deleted');
+        }
     }
 
     async getType(variable) {

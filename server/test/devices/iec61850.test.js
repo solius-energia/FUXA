@@ -34,7 +34,7 @@ const T = { bool: [0x83], bits: size => [0x84, berInteger(-size)], uint: [0x86, 
 const typeOf = spec => Array.isArray(spec) ? tlv(...spec)
     : tlv(0xa2, tlv(0xa1, ...Object.entries(spec).map(([name, item]) => tlv(0x30, tlv(0x80, text(name)), tlv(0xa1, typeOf(item))))));
 
-const BLOCK_TYPE = { RptID: T.text, RptEna: T.bool, DatSet: T.text, OptFlds: T.bits(10), EntryID: T.octets, ResvTms: T.uint };
+const BLOCK_TYPE = { RptID: T.text, RptEna: T.bool, DatSet: T.text, OptFlds: T.bits(10), EntryID: T.octets, ResvTms: T.uint, TrgOps: T.bits(6) };
 
 /**
  * MMS server with a small protection relay model, it records what is written
@@ -51,17 +51,20 @@ class FakeRelay {
             'MMXU1$MX$TotW': { mag: { f: T.float }, q: T.bits(13), t: T.time },
             'XCBR1$ST$Pos': { stVal: T.bits(2), q: T.bits(13), t: T.time },
             'PDOP1$ST$Op': { general: T.bool, q: T.bits(13), t: T.time },
-            'LLN0$BR$brcbEv01': BLOCK_TYPE, 'LLN0$BR$brcbEv02': BLOCK_TYPE
+            'LLN0$BR$brcbEv01': BLOCK_TYPE, 'LLN0$BR$brcbEv02': BLOCK_TYPE, 'LLN0$BR$brcbFree01': BLOCK_TYPE, 'LLN0$BR$brcbFree02': BLOCK_TYPE
         };
-        const block = (id, enabled) => ({ RptID: { type: 'visible-string', value: id }, RptEna: { type: 'boolean', value: enabled },
-            DatSet: { type: 'visible-string', value: 'IED1PROT/LLN0$dsEv' }, OptFlds: bits('0000000000'),
-            EntryID: { type: 'octet-string', value: Buffer.alloc(8) }, ResvTms: { type: 'unsigned', value: 0 } });
+        const block = (id, enabled, dataSet = 'IED1PROT/LLN0$dsEv') => ({ RptID: { type: 'visible-string', value: id }, RptEna: { type: 'boolean', value: enabled },
+            DatSet: { type: 'visible-string', value: dataSet }, OptFlds: bits('0000000000'),
+            EntryID: { type: 'octet-string', value: Buffer.alloc(8) }, ResvTms: { type: 'unsigned', value: 0 }, TrgOps: bits('000000') });
         this.values = {
             'MMXU1$MX$TotW': [[float(-123.4)], GOOD, eventTime],
             'XCBR1$ST$Pos': [bits('10'), GOOD, eventTime],
             'PDOP1$ST$Op': [{ type: 'boolean', value: false }, GOOD, eventTime]
         };
-        this.blocks = { 'LLN0$BR$brcbEv01': block('ev01', true), 'LLN0$BR$brcbEv02': block('ev02', false) };
+        this.blocks = { 'LLN0$BR$brcbEv01': block('ev01', true), 'LLN0$BR$brcbEv02': block('ev02', false),
+            'LLN0$BR$brcbFree01': block('', false, ''), 'LLN0$BR$brcbFree02': block('', false, '') };
+        this.dataSets = new Map([['LLN0$dsEv', ['PDOP1$ST$Op', 'XCBR1$ST$Pos']]]);
+        this.refuseDataSets = false;
         this.server = net.createServer(socket => this._onSocket(socket));
     }
 
@@ -166,8 +169,20 @@ class FakeRelay {
             return tlv(0xa1, tlv(0xa0, ...page.map(name => tlv(0x1a, text(name)))), tlv(0x81, [left.length > page.length ? 0xff : 0]));
         }
         if (tag === 0xac) {
-            return tlv(0xac, tlv(0x80, [0]), tlv(0xa1, ...['PDOP1$ST$Op', 'XCBR1$ST$Pos'].map(name =>
+            const members = this.dataSets.get(item(fields[0]));
+            return members && tlv(0xac, tlv(0x80, [0]), tlv(0xa1, ...members.map(name =>
                 tlv(0x30, tlv(0xa0, tlv(0xa1, tlv(0x1a, text('IED1PROT')), tlv(0x1a, text(name))))))));
+        }
+        if (tag === 0xab) {
+            if (this.refuseDataSets) {
+                return null;
+            }
+            this.dataSets.set(item(fields[0]), list(fields[1]));
+            return tlv(0x8b);
+        }
+        if (tag === 0xad) {
+            const found = this.dataSets.delete(item(parse(fields[1].content)[0]));
+            return tlv(0xad, tlv(0x80, [found ? 1 : 0]), tlv(0x81, [found ? 1 : 0]));
         }
         if (tag === 0xa6) {
             const spec = this.types[item(parse(fields[0].content)[0])];
@@ -388,6 +403,85 @@ describe('IEC 61850 driver', () => {
         await until(() => saved.length);
         assert.deepEqual(saved, [{ id: 'trip', value: true, timestamp: time, exactTime: true }]);
         assert.equal(value(device, 'trip'), false);
+    });
+
+    describe('with its own data sets', () => {
+        const FREE = 'LLN0$BR$brcbFree02';
+        const own = () => [...relay.dataSets.keys()].filter(name => name.startsWith('LLN0$FUXA_'));
+        const field = (name, block = FREE) => relay.blocks[block][name].value;
+
+        it('configures only the last block without data set, for the status tags', async () => {
+            const others = () => JSON.stringify(['Ev01', 'Ev02', 'Free01'].map(name => relay.blocks[`LLN0$BR$brcb${name}`]));
+            const before = others();
+            const device = await open({ createDataSets: true }, { ...TAGS, missing: ['XCBR9.Pos.stVal[ST]', 'Number'] });
+            assert.equal(others(), before);
+            assert.equal(own().length, 1);
+            assert.deepEqual(relay.dataSets.get(own()[0]), ['PDOP1$ST$Op', 'XCBR1$ST$Pos']);
+            assert.equal(field('DatSet'), 'IED1PROT/' + own()[0]);
+            assert.match(field('RptID'), /^FUXA_/);
+            assert.deepEqual(field('TrgOps'), [0, 1, 1, 0, 0, 0]);
+            assert.equal(field('RptEna'), true);
+            saved.length = 0;
+            const time = Date.now() - 2000;
+            relay.sendReport(field('RptID'), [[0, [{ type: 'boolean', value: true }, GOOD, utcTime(time)]]]);
+            await until(() => value(device, 'trip') === true);
+            assert.deepEqual(saved, [{ id: 'trip', value: true, timestamp: time, exactTime: true }]);
+        });
+
+        it('takes its block again, without changing the data set', async () => {
+            await (await open({ createDataSets: true })).disconnect();
+            relay.blocks[FREE].ResvTms.value = 60;
+            relay.writes.length = 0;
+            await open({ createDataSets: true });
+            assert.deepEqual(relay.writes, [[FREE + '$RptEna', true]]);
+        });
+
+        it('replaces only its own data set when the tags change', async () => {
+            await (await open({ createDataSets: true })).disconnect();
+            const [first] = own();
+            await open({ createDataSets: true }, { trip: TAGS.trip });
+            assert.equal(own().length, 1);
+            assert.notEqual(own()[0], first);
+            assert.ok(relay.dataSets.has('LLN0$dsEv'));
+            assert.equal(field('DatSet'), 'IED1PROT/' + own()[0]);
+        });
+
+        it('leaves out the tags of the configured blocks', async () => {
+            await open({ createDataSets: true, reports: 'IED1PROT/LLN0.brcbEv02' });
+            assert.deepEqual(own(), []);
+            assert.equal(field('RptEna', 'LLN0$BR$brcbEv02'), true);
+            assert.equal(field('RptEna'), false);
+        });
+
+        it('waits for its block while an old connection has it, without taking another', async () => {
+            await open({ createDataSets: true });
+            relay.writes.length = 0;
+            const copy = await open({ createDataSets: true });
+            assert.deepEqual(relay.writes, []);
+            assert.ok(warnings.some(message => message.includes('in use by another client')));
+            relay.blocks[FREE].RptEna.value = false;
+            await until(() => value(copy, 'trip') === false);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            await copy.polling();
+            assert.deepEqual(relay.writes, []);         // not at every poll
+            const now = Date.now;
+            Date.now = () => now() + 61000;
+            try {
+                await copy.polling();
+            } finally {
+                Date.now = now;
+            }
+            assert.deepEqual(relay.writes.at(-1), [FREE + '$RptEna', true]);
+        });
+
+        it('only polls when the device refuses the data set', async () => {
+            relay.refuseDataSets = true;
+            const device = await open({ createDataSets: true });
+            assert.equal(value(device, 'position'), 2);
+            assert.equal(field('RptEna'), false);
+            assert.equal(field('DatSet'), '');
+            assert.ok(warnings.some(message => message.includes('not created')));
+        });
     });
 
     it('closes the connection when the device stops answering', async () => {

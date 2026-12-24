@@ -12,6 +12,7 @@ var users = require('./users');
 var apiKeys = require('./apikeys');
 var alarms = require('./alarms');
 var notificator = require('./notificator');
+var commands = require('./commands');
 var scripts = require('./scripts');
 var plugins = require('./plugins');
 var utils = require('./utils');
@@ -31,6 +32,7 @@ var logger;
 var io;
 var alarmsMgr;
 var notificatorMgr;
+var commandsMgr;
 var scriptsMgr;
 var jobsMgr;
 var schedulerInitPromise = Promise.resolve();
@@ -120,6 +122,7 @@ function init(_io, _api, _settings, _log, eventsMain) {
     });
     alarmsMgr = alarms.create(runtime);
     notificatorMgr = notificator.create(runtime);
+    commandsMgr = commands.create(runtime);
     scriptsMgr = scripts.create(runtime);
     jobsMgr = jobs.create(runtime);
     devices.init(runtime);
@@ -866,6 +869,7 @@ var runtime = module.exports = {
     get recipeService() { return recipeService },
     get alarmsMgr() { return alarmsMgr },
     get notificatorMgr() { return notificatorMgr },
+    get commandsMgr() { return commandsMgr },
     get scriptsMgr() { return scriptsMgr },
     get jobsMgr() { return jobsMgr },
     events: events,

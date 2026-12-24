@@ -270,6 +270,7 @@ function ScriptsManager(_runtime) {
         sysFncs['$sendMessage'] = _sendMessage;
         sysFncs['$sendTelegram'] = _sendTelegram;
         sysFncs['$getTelegramStatus'] = _getTelegramStatus;
+        sysFncs['$getDeviceCommands'] = _getDeviceCommands;
         sysFncs['$getAlarms'] = _getAlarms;
         sysFncs['$getAlarmsHistory'] = _getAlarmsHistory;
         sysFncs['$ackAlarm'] = _ackAlarm;
@@ -293,6 +294,10 @@ function ScriptsManager(_runtime) {
 
     var _getTelegramStatus = async function () {
         return await runtime.notificatorMgr.getTelegramStatus();
+    }
+
+    var _getDeviceCommands = async function (deviceName, count) {
+        return runtime.commandsMgr.getCommands(deviceName, count);
     }
 
     var _getAlarms = async function () {

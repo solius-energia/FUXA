@@ -212,6 +212,14 @@ export class SystemFunctions {
         paramsText: 'script.sys-fnc-runServerScript-params'
     },
     {
+        name: '$sendDeviceCommand',
+        mode: ScriptMode.CLIENT,
+        text: 'script.sys-fnc-sendDeviceCommand-text',
+        tooltip: 'script.sys-fnc-sendDeviceCommand-tooltip',
+        params: [false, false],
+        paramsText: 'script.sys-fnc-sendDeviceCommand-params'
+    },
+    {
         name: '$getHistoricalTags',
         mode: null,
         text: 'script.sys-fnc-getHistoricalTag-text',
@@ -235,6 +243,14 @@ export class SystemFunctions {
         tooltip: 'script.sys-fnc-sendTelegram-tooltip',
         params: [false, false],
         paramsText: 'script.sys-fnc-sendTelegram-params'
+    },
+    {
+        name: '$getDeviceCommands',
+        mode: ScriptMode.SERVER,
+        text: 'script.sys-fnc-getDeviceCommands-text',
+        tooltip: 'script.sys-fnc-getDeviceCommands-tooltip',
+        params: [false, false],
+        paramsText: 'script.sys-fnc-getDeviceCommands-params'
     },
     {
         name: '$getTelegramStatus',

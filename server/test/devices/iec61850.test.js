@@ -252,10 +252,23 @@ class FakeRelay {
             const { type, value } = decodeData(parse(fields[1].content)[0]);
             this.writes.push([name, value]);
             const [, block, field] = /^(.*)\$([^$]+)$/.exec(name);
+            if (field === 'Oper') {
+                return this._operate(value);
+            }
             this.blocks[block][field] = { type, value };
             return tlv(0xa5, tlv(0x81));
         }
         return null;
+    }
+
+    /** Answer to a command: accepted, refused with a reason or none */
+    _operate(value) {
+        if (!this.refuseCommand) {
+            return tlv(0xa5, tlv(0x81));
+        }
+        const reason = [{ type: 'visible-string', value: 'IED1PROT/LLN0$CO$LEDRs$Oper' }, { type: 'integer', value: 0 }, value[1], value[2], { type: 'integer', value: 10 }];
+        this.sockets.forEach(socket => this._sendMms(socket, tlv(0xa3, tlv(0xa0, tlv(0xa0, tlv(0x30, tlv(0xa0, tlv(0x80, text('LastApplError'))))), tlv(0xa0, encode(reason))))));
+        return tlv(0xa5, tlv(0x80, [3]));
     }
 
     /** Report with time, reason, overflow and entry id: entries as [index, value] */
@@ -379,6 +392,55 @@ describe('IEC 61850 driver', () => {
         assert.equal(await device.setValue('position', 1), false);
         await device.disconnect();
         assert.deepEqual(relay.writes, []);
+    });
+
+    describe('commands', () => {
+        const LEDS = 'IED1PROT/LLN0.LEDRs';
+        const OPER = { Oper: { ctlVal: T.bool, origin: { orCat: [0x85, [8]], orIdent: T.octets }, ctlNum: T.uint, T: T.time, Test: T.bool, Check: T.bits(-2) } };
+
+        beforeEach(() => {
+            for (const name of ['LLN0$CO$LEDRs', 'LLN0$CO$SBO']) {
+                relay.types[name] = OPER;
+                relay.values[name.replace('$CO$', '$CF$') + '$ctlModel'] = { type: 'integer', value: name.endsWith('SBO') ? 2 : 1 };
+            }
+        });
+
+        it('activates a control once, with its origin', async () => {
+            const device = await open();
+            await device.operate(LEDS, 'FUXA:ana');
+            assert.equal(relay.writes.length, 1);
+            const [name, [on, origin, , time, test, check]] = relay.writes[0];
+            assert.equal(name, 'LLN0$CO$LEDRs$Oper');
+            assert.deepEqual([on.value, origin.value[0].value, origin.value[1].value.toString(), test.value, check.value], [true, 3, 'FUXA:ana', false, [0, 0]]);
+            assert.ok(Math.abs(time.value.time - Date.now()) < 2000);
+        });
+
+        it('writes nothing for a control with selection or that does not exist', async () => {
+            const device = await open();
+            await assert.rejects(device.operate('IED1PROT/LLN0.SBO'), /only a direct control/);
+            await assert.rejects(device.operate('IED1PROT/LLN0.Other'));
+            await assert.rejects(device.operate('IED1PROT/LLN0$CO$LEDRs'), /invalid command/);
+            await assert.rejects(device.operate(null), /invalid command/);
+            assert.deepEqual(relay.writes, []);
+        });
+
+        it('tells the reason when the device refuses and keeps reading', async () => {
+            const device = await open();
+            relay.refuseCommand = true;
+            await assert.rejects(device.operate(LEDS), /object-access-denied \(AddCause 10\)/);
+            assert.equal(value(device, 'trip'), false);
+        });
+
+        it('does not repeat a command without answer', async () => {
+            const device = await open();
+            await device.operate(LEDS);
+            relay.silent = true;
+            await assert.rejects(device.operate(LEDS));
+            assert.equal(relay.writes.length, 1);
+            relay.silent = false;
+            await device.disconnect();
+            await assert.rejects(device.operate(LEDS), /not connected/);
+        });
     });
 
     it('takes a free report block, not the one in use by another client', async () => {

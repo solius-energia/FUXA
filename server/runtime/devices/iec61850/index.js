@@ -1,7 +1,9 @@
 /**
  * Driver IEC 61850: MMS client for monitoring. Values are read by polling and, if enabled, updated by reports.
- * There is no control service: the driver never writes a data point. The only writes are those that
- * reserve and enable a report control block, and only when the device settings ask for reports.
+ * The driver never writes the value of a tag.
+ * If the settings ask for reports, it reserves and enables report control blocks.
+ * A control is activated only by 'operate': direct controls with normal security (e.g. reset of the LEDs). Who can ask for it
+ * and which controls are allowed is decided by the commands manager, the driver only communicates.
  * If the settings ask to create the data sets, a block without data set is also configured for the driver:
  * its RptID and the name of the data set start with FUXA_, any other block or data set is left as it is.
  * If a folder is given, the COMTRADE records found there are copied to this server, the device keeps its files.
@@ -25,6 +27,9 @@ const comtrade = require('./comtrade');
 
 const ADDRESS_REGEX = /^([^/\s]+)\/([^.\s]+)\.([^[\s]+)\[([A-Z]{2})\]$/;
 const REPORT_REGEX = /^([^/\s]+)\/([^.$\s]+)[.$](?:(?:BR|RP)[.$])?([^.$\s]+)$/;
+const COMMAND_REGEX = /^([^/\s]+)\/([^.$\s]+)\.([^.$\s]+)$/;
+const DIRECT_CONTROL = 1;               // ctlModel: direct operate with normal security
+const REMOTE_CONTROL = 3;               // orCat
 const HIDDEN_CONSTRAINTS = new Set(['BR', 'RP', 'LG', 'GO', 'GS', 'MS', 'US', 'CO']);     // control blocks and controls
 const READ_CHUNK = 10;                  // data objects per read request
 const HISTORY_AGE = 30000;              // older report entries (buffered while offline) go to the history only
@@ -196,6 +201,9 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
     let recordsCheckedAt = 0;
     const recordErrors = new Map();
 
+    let commandNumber = 0;
+    let commandError = null;        // reason given by the device for the command refused
+
     this.connect = async function () {
         const attempt = ++generation;
         if (client) {
@@ -212,6 +220,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         reports = new Map();
         waiting = [];
         current.on('report', results => _enqueue(() => attempt === generation && _onReport(results)));
+        current.on('command-error', result => { commandError = result; });
         current.on('close', err => {
             if (attempt === generation && connected) {
                 connected = false;
@@ -332,6 +341,18 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
     };
 
     this.isConnected = () => connected;
+
+    /**
+     * Activate a control: <logical device>/<logical node>.<data object>. It is sent once, without answer it is not repeated
+     * @param {*} origin text given to the device as the origin of the command
+     */
+    this.operate = async function (command, origin) {
+        const match = COMMAND_REGEX.exec(command);
+        if (!match) {
+            throw new Error('invalid command');
+        }
+        return _operate(match.slice(1), String(origin || ''));
+    };
 
     this.bindAddDaq = function (fnc) {
         this.addDaq = fnc;
@@ -560,6 +581,57 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             logger.warn(`'${data.name}' tag ${tagMap[id].name} (${tagMap[id].address}) ${error}`);
         }
         tagErrors[id] = error;
+    }
+
+    /* ---- commands ---- */
+
+    async function _operate([domain, node, name], origin) {
+        const current = client;
+        if (!connected || !current) {
+            throw new Error('device not connected');
+        }
+        const [model] = await current.read([{ domain, item: `${node}$CF$${name}$ctlModel` }]);
+        if (model.error || Number(model.value) !== DIRECT_CONTROL) {
+            throw new Error(model.error || 'only a direct control with normal security can be operated');
+        }
+        const control = await _getType(current, domain, `${node}$CO$${name}`);
+        const operate = (control.components || []).find(component => component.name === 'Oper');
+        const now = Date.now();
+        commandNumber = (commandNumber + 1) % 256;
+        const values = {
+            ctlVal: { boolean: true },
+            operTm: { 'utc-time': 0 },
+            orCat: { integer: REMOTE_CONTROL },
+            orIdent: { 'octet-string': Buffer.from(origin).subarray(0, 64) },
+            ctlNum: { unsigned: commandNumber, integer: commandNumber },
+            T: { 'utc-time': now },
+            Test: { boolean: false },
+            Check: { 'bit-string': [0, 0] }
+        };
+        const fill = ({ name, spec }) => {
+            if (spec.type === 'structure') {
+                return { type: 'structure', value: spec.components.map(fill) };
+            }
+            const value = values[name] && values[name][spec.type];
+            if (value === undefined) {
+                throw new Error(`control with an unknown field ${name}: ${spec.type}`);
+            }
+            return { type: spec.type, value };
+        };
+        if (!operate || !(operate.spec.components || []).some(component => component.name === 'ctlVal')) {
+            throw new Error('the device has no such control');
+        }
+        const request = fill(operate);
+        commandError = null;
+        if (client !== current || !current.connected) {
+            throw new Error('device not connected');
+        }
+        try {
+            await current.write({ domain, item: `${node}$CO$${name}$Oper` }, request);
+        } catch (err) {
+            const cause = commandError && commandError.type === 'structure' && commandError.value[4];
+            throw new Error(`${err.message}${cause ? ` (AddCause ${cause.value})` : ''}`);
+        }
     }
 
     /* ---- reports ---- */

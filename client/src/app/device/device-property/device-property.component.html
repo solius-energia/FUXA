@@ -701,6 +701,13 @@
                             <mat-slide-toggle color="primary" [(ngModel)]="iec61850Options.recordsLocalTime"></mat-slide-toggle>
                         </div>
                     </div>
+                    <div class="mb10 block">
+                        <div class="my-form-field inbk">
+                            <span>{{'device.property-iec61850-commands' | translate}}</span>
+                            <input [(ngModel)]="data.device.property.commands" style="width: 385px" type="text"
+                                placeholder="IED1CTRL/LLN0.LEDRs" [matTooltip]="'device.property-iec61850-commands-info' | translate">
+                        </div>
+                    </div>
                 </div>
                 <div *ngSwitchCase="deviceType.SNMP">
                     <div class="mb10 block">

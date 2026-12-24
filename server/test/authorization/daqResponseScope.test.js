@@ -47,7 +47,7 @@ function createRuntime(getNodeValues) {
         'recipes/recipe-storage', 'recipes/recipe-service']) {
         dependencies[`./${name}`] = { init: () => Promise.resolve() };
     }
-    for (const name of ['alarms', 'notificator', 'scripts', 'jobs']) {
+    for (const name of ['alarms', 'notificator', 'commands', 'scripts', 'jobs']) {
         dependencies[`./${name}`] = { create: () => ({}) };
     }
     const filename = path.join(__dirname, '../../runtime/index.js');

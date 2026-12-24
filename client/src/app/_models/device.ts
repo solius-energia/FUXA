@@ -271,6 +271,8 @@ export class DeviceNetProperty {
     parity: string;
     /** Options settings used for Modbus tockenized frame, redis for field, SNMP for SnmpOptions, IEC61850 for Iec61850Options */
     options: string;
+    /** Commands that an administrator can send: list of references, checked by the server. Empty: none. Used for IEC61850 */
+    commands?: string;
     /** Method flag used for WebAPI (GET/POST) */
     method: string;
     /** Data format flag used for WebAPI (CSV/JSON) */

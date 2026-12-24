@@ -398,12 +398,48 @@ function getDevice(deviceName, asInterface) {
     try {
         const device = runtime.project.getDevice(deviceName);
         if (device) {
-            return asInterface ? activeDevices[device.id].getComm() : activeDevices[device.id];
+            return withoutOperate(asInterface ? activeDevices[device.id].getComm() : activeDevices[device.id]);
         }
         return null;
     } catch (err) {
         console.error(err);
     }
+}
+
+/**
+ * The scripts have the driver without 'operate': a command goes only through the commands manager, with its rules
+ */
+function withoutOperate(target) {
+    const comm = target && typeof target.getComm === 'function' ? target.getComm() : target;
+    if (!comm || typeof comm.operate !== 'function') {
+        return target;
+    }
+    return new Proxy(target, {
+        has: (object, key) => key !== 'operate' && key in object,
+        get: (object, key) => {
+            if (key === 'operate') {
+                return undefined;
+            }
+            if (key === 'getComm') {
+                return () => withoutOperate(comm);
+            }
+            const value = object[key];
+            return typeof value === 'function' ? value.bind(object) : value;
+        }
+    });
+}
+
+/**
+ * Activate a control of a device
+ * used only from the commands manager
+ */
+async function operateDevice(deviceName, command, origin) {
+    const device = runtime.project.getDevice(deviceName);
+    const comm = device && activeDevices[device.id] ? activeDevices[device.id].getComm() : null;
+    if (!comm || typeof comm.operate !== 'function') {
+        throw new Error('device without commands');
+    }
+    return comm.operate(command, origin);
 }
 
 /**
@@ -592,6 +628,8 @@ var devices = module.exports = {
     getTagFormat: getTagFormat,
     enableDevice: enableDevice,
     getDevice: getDevice,
+    operateDevice: operateDevice,
+    _test: { withoutOperate },
     getTagId: getTagId,
     getTagDaqSettings: getTagDaqSettings,
     setTagDaqSettings: setTagDaqSettings,

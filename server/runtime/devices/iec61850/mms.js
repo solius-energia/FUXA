@@ -1,7 +1,7 @@
 /**
  * MMS client (ISO 9506) over TCP as used by IEC 61850-8-1: TPKT, COTP, ISO session, ISO presentation, ACSE.
  * Only what a monitoring client needs: name lists, data sets, types, read, information reports, list and read files,
- * write (used for the report control blocks), create and delete a data set.
+ * write (used for the report control blocks and the allowed commands), create and delete a data set.
  */
 
 'use strict';
@@ -158,6 +158,14 @@ function encodeData({ type, value }) {
             value.forEach((bit, index) => { bytes[index >> 3] |= bit ? 0x80 >> (index & 7) : 0; });
             return tlv(0x84, [bytes.length * 8 - value.length], bytes);
         }
+        case 'utc-time': {
+            const bytes = Buffer.alloc(8);
+            bytes.writeUInt32BE(Math.floor(value / 1000), 0);
+            bytes.writeUIntBE(Math.floor((value % 1000) / 1000 * 0x1000000), 4, 3);
+            bytes[7] = value ? 0x0a : 0;        // accuracy of 10 bits: 1 ms
+            return tlv(0x91, bytes);
+        }
+        case 'structure': return tlv(0xa2, ...value.map(encodeData));
         default: throw new Error(`cannot write the type ${type}`);
     }
 }
@@ -621,6 +629,11 @@ class MmsClient extends EventEmitter {
             const name = specification && specification.tag === 0xa1 && parse(specification.content)[0];
             if (name && name.tag === 0x80 && name.content.toString('latin1') === 'RPT' && results) {
                 this.emit('report', parse(results.content).map(decodeAccessResult));
+            } else if (specification && specification.tag === 0xa0 && results) {
+                const listed = parse(parse(specification.content)[0].content)[0].content;
+                if (parse(listed).some(({ tag, content }) => tag === 0x80 && content.toString('latin1') === 'LastApplError')) {
+                    this.emit('command-error', decodeAccessResult(parse(results.content)[0]));
+                }
             }
         } else if (tag === 0xa4) {          // reject
             const invoke = child(parse(content), 0x80);

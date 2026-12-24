@@ -154,6 +154,32 @@ module.exports = {
             }
         });
 
+        /**
+         * POST send a command to a device, with the rules of the commands manager. The user is the one of the session
+         */
+        commandApp.post("/api/devicecommand", secureFnc, async function (req, res, next) {
+            const permission = checkGroupsFnc(req);
+            if (res.statusCode === 403) {
+                runtime.logger.error("api post devicecommand: Tocken Expired");
+            } else if (!authJwt.haveAdminPermission(permission)) {
+                res.status(401).json({error:"unauthorized_error", message: "Unauthorized!"});
+                runtime.logger.error("api post devicecommand: Unauthorized");
+            } else {
+                try {
+                    const { device, command } = req.body?.params || {};
+                    if (typeof device !== 'string' || typeof command !== 'string') {
+                        res.status(400).json({ error: "not_found", message: 'device or command not found!'});
+                        runtime.logger.error("api post devicecommand: device or command not found!");
+                    } else {
+                        res.json(await runtime.commandsMgr.send({ device, command, user: req.userId || 'api key' }));
+                    }
+                } catch (error) {
+                    res.status(400).json({ error: "error", message: error.message });
+                    runtime.logger.error("api post devicecommand: " + error);
+                }
+            }
+        });
+
         return commandApp;
     }
 }

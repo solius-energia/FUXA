@@ -164,6 +164,7 @@ export class ScriptService {
         code = code.replace(/\$invokeObject\(/g, 'this.$invokeObject(');
         code = code.replace(/\$getObject\(/g, 'this.$getObject(');
         code = code.replace(/\$runServerScript\(/g, 'this.$runServerScript(');
+        code = code.replace(/\$sendDeviceCommand\(/g, 'this.$sendDeviceCommand(');
         code = code.replace(/\$getHistoricalTags\(/g, 'this.$getHistoricalTags(');
         code = code.replace(/\$sendMessage\(/g, 'this.$sendMessage(');
         code = code.replace(/\$getAlarms\(/g, 'await this.$getAlarms(');
@@ -264,6 +265,12 @@ export class ScriptService {
         }
         scriptToRun.parameters = params;
         return await lastValueFrom(this.runScript(scriptToRun, false));
+    }
+
+    /* send a command allowed in the device settings, the server accepts it only from an administrator */
+    public async $sendDeviceCommand(deviceName: string, command: string) {
+        const params = { device: deviceName, command: command };
+        return await lastValueFrom(this.http.post<any>(this.endPointConfig + '/api/devicecommand', { params: params }));
     }
 
     public async $getHistoricalTags(tagIds: string[], fromDate: number, toDate: number) {

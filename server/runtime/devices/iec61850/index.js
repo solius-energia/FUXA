@@ -1057,8 +1057,7 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
         }
         checkingRecords = true;
         try {
-            const files = await current.getFiles(recordsFolder);
-            const names = files.map(({ name }) => RECORD_REGEX.exec(name.split(/[\\/]/).pop())).filter(Boolean);
+            const names = await _findRecords(current, recordsFolder);
             recordErrors.delete('');
             for (const [file, name] of names.filter(([, name]) => !_getRecords().has(name)).reverse()) {
                 try {
@@ -1079,6 +1078,23 @@ function Iec61850Client(_data, _logger, _events, _runtime) {
             checkingRecords = false;
             recordsCheckedAt = current.connected ? Date.now() : 0;
         }
+    }
+
+    /**
+     * Records of the folder: [[file, name]]. Some devices list only the root, with the files of their folders
+     */
+    async function _findRecords(current, folder) {
+        const find = async path => (await current.getFiles(path))
+            .map(({ name }) => RECORD_REGEX.exec(name.split(/[\\/]/).pop())).filter(Boolean);
+        let error = null;
+        const names = await find(folder).catch(err => { error = err; return []; });
+        if (!names.length && folder !== '/' && current.connected) {
+            names.push(...await find('/').catch(() => []));
+        }
+        if (!names.length && error) {
+            throw error;
+        }
+        return names;
     }
 
     async function _copyRecord(current, file, name) {

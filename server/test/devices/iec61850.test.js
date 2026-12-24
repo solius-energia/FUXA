@@ -91,6 +91,7 @@ class FakeRelay {
         this.dataSets = new Map([['LLN0$dsEv', ['PDOP1$ST$Op', 'XCBR1$ST$Pos']]]);
         this.refuseDataSets = false;
         this.files = new Map();
+        this.listsRootOnly = false;
         this.opened = new Map();
         this.server = net.createServer(socket => this._onSocket(socket));
     }
@@ -197,7 +198,8 @@ class FakeRelay {
         }
         if (tag === 0xbf4d) {
             const [folder, after] = [0xa0, 0xa1].map(key => fields.find(field => field.tag === key)).map(field => field && parse(field.content)[0].content.toString());
-            const names = [...this.files.keys()].filter(name => name.startsWith(folder + '/') && (!after || name > after)).sort();
+            const inFolder = name => (this.listsRootOnly ? folder === '/' : name.startsWith(folder + '/'));
+            const names = [...this.files.keys()].filter(name => inFolder(name) && (!after || name > after)).sort();
             const page = names.slice(0, 3);
             return names.length || after ? tlv(0xbf4d, tlv(0xa0, tlv(0x30, ...page.map(name =>
                 tlv(0x30, tlv(0xa0, tlv(0x19, text(name))), tlv(0xa1, tlv(0x80, berInteger(this.files.get(name).length))))))),
@@ -572,6 +574,14 @@ describe('IEC 61850 driver', () => {
             assert.equal(other.getRecord('0001').analogs[0].values[2], -10000);
             assert.equal(other.getRecord('0001', true).files.cfg, comtrade()[0].toString('base64'));
             assert.equal(other.getRecord('../0001'), null);
+        });
+
+        it('finds the records of a device that lists only the root', async () => {
+            put('0001', comtrade());
+            relay.listsRootOnly = true;
+            const device = await open({ recordsFolder: '/COMTRADE' });
+            await until(() => device.getRecords().length === 1);
+            assert.deepEqual(warnings.filter(message => /not copied/.test(message)), []);
         });
 
         it('leaves an incomplete record for later and keeps reading the values', async () => {

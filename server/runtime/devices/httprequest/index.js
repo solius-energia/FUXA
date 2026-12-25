@@ -4,6 +4,8 @@
 'use strict';
 const http = require('http');
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
 const utils = require('../../utils');
 const deviceUtils = require('../device-utils');
@@ -17,6 +19,23 @@ const requestOptions = {
     httpAgent: new http.Agent({ ...http.globalAgent.options, autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT }),
     httpsAgent: new https.Agent({ ...https.globalAgent.options, autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT })
 };
+
+/**
+ * Request options with the stored security of the device: 'pwd' is the value of the Authorization header (API token),
+ * 'caCert' the certificate file of the authority to trust, needed when the server uses its own one
+ */
+function getRequestOptions(security, certificatesDir) {
+    const options = { ...requestOptions };
+    if (security?.pwd) {
+        options.headers = { Authorization: security.pwd };
+        options.maxRedirects = 0;       // the token is only for the configured address
+    }
+    if (security?.caCert) {
+        const ca = fs.readFileSync(path.join(certificatesDir, path.basename(security.caCert)));
+        options.httpsAgent = new https.Agent({ ...requestOptions.httpsAgent.options, ca });
+    }
+    return options;
+}
 
 function HTTPclient(_data, _logger, _events, _runtime) {
     var runtime = _runtime;
@@ -32,6 +51,8 @@ function HTTPclient(_data, _logger, _events, _runtime) {
     var lastTimestampRequest;           // Last Timestamp request
     var lastTimestampValue;             // Last Timestamp of asked values
     var newItemsCount;                  // Count of new items, between load and received
+    var getProperty = null;             // Function to ask property (security)
+    var options = requestOptions;       // Request options, with the security of the device
 
     var apiProperty = { getTags: null, postTags: null, format: 'JSON', ownFlag: true };
 
@@ -39,10 +60,11 @@ function HTTPclient(_data, _logger, _events, _runtime) {
      * Connect the client by make a request
      */
     this.connect = function () {
-        return new Promise(function (resolve, reject) {
+        return new Promise(async function (resolve, reject) {
             if (_checkConnection()) {
                 try {
                     if (_checkWorking(true)) {
+                        options = { ...(await _getOptions()), timeout: Math.max((data.polling || 0) * 3, 10000) };
                         logger.info(`'${data.name}' try to connect ${apiProperty.getTags}`, true);
                         _clearVarsValue();
                         _emitStatus('connect-ok');
@@ -96,6 +118,7 @@ function HTTPclient(_data, _logger, _events, _runtime) {
             let dt = new Date().getTime();
             if ((lastTimestampRequest + (data.polling * 3)) < dt) {
                 _emitStatus('connect-error');
+                _clearVarsValue();              // the last values are too old
                 _checkWorking(false);
             }
             try {
@@ -136,6 +159,13 @@ function HTTPclient(_data, _logger, _events, _runtime) {
         this.addDaq = fnc;                          // Add the DAQ value to db history
     }
     this.addDaq = null;                             // Callback to add the DAQ value to db history
+
+    /**
+     * Set function to ask property (security)
+     */
+    this.bindGetProperty = function (fnc) {
+        getProperty = fnc;
+    }
 
     /**
      * Return the timestamp of last read tag operation on polling
@@ -194,7 +224,7 @@ function HTTPclient(_data, _logger, _events, _runtime) {
                 value = _parseValue(data.tags[tagId].type, value);
                 data.tags[tagId].value = await deviceUtils.tagRawCalculator(value, data.tags[tagId], runtime);
                 try {
-                    await axios.post(apiProperty.postTags, [{id: tagId, value: data.tags[tagId].value}], requestOptions);
+                    await axios.post(apiProperty.postTags, [{id: tagId, value: data.tags[tagId].value}], options);
                     lastTimestampRequest = new Date().getTime();
                     logger.info(`setValue '${data.tags[tagId].name}' to ${value})`, true, true);
                     return true;
@@ -271,10 +301,15 @@ function HTTPclient(_data, _logger, _events, _runtime) {
         return apiProperty.getTags || apiProperty.postTags;
     }
 
+    var _getOptions = async function () {
+        const result = getProperty ? await getProperty({ query: 'security', name: data.id }) : null;
+        return getRequestOptions(utils.JsonTryToParse(result?.value), data.certificatesDir);
+    }
+
     var _readRequest = function () {
         return new Promise(function (resolve, reject) {
             if (apiProperty.getTags) {
-                axios.get(apiProperty.getTags, requestOptions).then(res => {
+                axios.get(apiProperty.getTags, options).then(res => {
                     lastTimestampRequest = new Date().getTime();
                     resolve(res.data);
                 }).catch(err => {
@@ -350,6 +385,13 @@ function HTTPclient(_data, _logger, _events, _runtime) {
                             };
                         }
                     }
+                }
+            }
+            // tags no longer in the answer (e.g. an item removed from a list) don't keep the last value
+            for (const id of Object.keys(varsValue)) {
+                if (!result[id] && data.tags[id]) {
+                    varsValue[id].value = null;
+                    someval = true;
                 }
             }
             if (someval) {
@@ -439,6 +481,14 @@ function HTTPclient(_data, _logger, _events, _runtime) {
     }
 }
 
+/**
+ * Names of the array items by their own id, '[id=<id>]', where it is unique in the list
+ */
+function arrayItemIds(items) {
+    const ids = items.map(item => item && ['string', 'number'].includes(typeof item.id) && item.id !== '' ? `[id=${item.id}]` : null);
+    return ids.map(id => id && ids.indexOf(id) === ids.lastIndexOf(id) ? id : null);
+}
+
 function dataToFlat(data, property) {
 
     var parseTree = function(nodes, id, parent) {
@@ -449,11 +499,17 @@ function dataToFlat(data, property) {
         }
         if (Array.isArray(nodes)) {
             let idx = 0;
+            const ids = arrayItemIds(nodes);
             for(var key in nodes) {
-                let tres = parseTree(nodes[key], '[' + idx++ + ']', nodeId);
-                Object.keys(tres).forEach( key => {
-                    result[key] = tres[key];
-                });
+                // an item with its own id has also an address that does not depend on its position
+                const names = ids[idx] ? ['[' + idx + ']', ids[idx]] : ['[' + idx + ']'];
+                idx++;
+                for (const name of names) {
+                    let tres = parseTree(nodes[key], name, nodeId);
+                    Object.keys(tres).forEach( key => {
+                        result[key] = tres[key];
+                    });
+                }
             }
         } else if (nodes && typeof nodes === 'object') {
             for(var key in nodes) {
@@ -479,11 +535,11 @@ function dataToFlat(data, property) {
 /**
  * Return the result of http request
  */
-function getRequestResult(property) {
+function getRequestResult(property, security, certificatesDir) {
     return new Promise(function (resolve, reject) {
         try {
             if (property.method === 'GET') {
-                axios.get(property.address, requestOptions).then(res => {
+                axios.get(property.address, { ...getRequestOptions(security, certificatesDir), timeout: 30000 }).then(res => {
                     resolve(res.data);
                 }).catch(err => {
                     reject(err);

@@ -3,7 +3,9 @@
  */
 
 'use strict';
+const path = require('path');
 var Device = require('./device');
+const utils = require('../utils');
 
 var sharedDevices = {};             // Shared Devices list
 var activeDevices = {};             // Actives Devices list
@@ -575,11 +577,27 @@ function getSupportedProperty(endpoint, type) {
 }
 
 /**
- * Return result of request
+ * Return result of request (WebAPI)
  * @param {*} property
+ * @param {*} deviceId saved device whose security is used, only for its own server
+ * @param {*} security security still not saved, from the editor
  */
-function getRequestResult(property) {
-    return Device.getRequestResult(property);
+async function getRequestResult(property, deviceId, security) {
+    if (!security && deviceId) {
+        const saved = Object.values(runtime.project.getDevices() || {}).find(device => device.id === deviceId);
+        if (saved && _isSameOrigin(saved.property?.address, property.address)) {
+            security = utils.JsonTryToParse((await runtime.project.getDeviceProperty({ query: 'security', name: deviceId }))?.value);
+        }
+    }
+    return Device.getRequestResult(property, security, path.resolve(runtime.settings.appDir, '_certificates'));
+}
+
+function _isSameOrigin(address1, address2) {
+    try {
+        return new URL(address1).origin === new URL(address2).origin;
+    } catch {
+        return false;
+    }
 }
 
 /**

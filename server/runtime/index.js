@@ -385,12 +385,14 @@ function init(_io, _api, _settings, _log, eventsMain) {
                     return;
                 }
                 if (message && message.property) {
-                    devices.getRequestResult(message.property).then(result => {
+                    const security = message.security;
+                    delete message.security;        // not sent back
+                    devices.getRequestResult(message.property, message.deviceId, security).then(result => {
                         message.result = result;
                         socket.emit(Events.IoEventTypes.DEVICE_WEBAPI_REQUEST, message);
                     }).catch(function (err) {
                         logger.error(`${Events.IoEventTypes.DEVICE_WEBAPI_REQUEST}: ${err}`);
-                        message.error = err;
+                        message.error = `${err}`;
                         socket.emit(Events.IoEventTypes.DEVICE_WEBAPI_REQUEST, message);
                     });
                 } else {

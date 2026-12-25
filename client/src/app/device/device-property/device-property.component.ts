@@ -193,7 +193,8 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 		});
 		// check security
 		if (this.data.device.id && (this.data.device.type === DeviceType.OPCUA || this.data.device.type === DeviceType.MQTTclient
-			|| this.data.device.type === DeviceType.ODBC || this.data.device.type === DeviceType.SNMP)) {
+			|| this.data.device.type === DeviceType.ODBC || this.data.device.type === DeviceType.SNMP
+			|| this.data.device.type === DeviceType.WebAPI)) {
 			this.projectService.getDeviceSecurity(this.data.device.id).pipe(
 				delay(500)
 			).subscribe(result => {
@@ -318,7 +319,7 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 	onCheckWebApi() {
 		this.propertyLoading = true;
 		this.result = '';
-		this.hmiService.askWebApiProperty(this.data.device.property);
+		this.hmiService.askWebApiProperty(this.data.device.property, this.data.device.id, this.getSecurity());
 	}
 
 	onCheckOdbc() {
@@ -490,6 +491,15 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 				};
 				return result;
 			}
+		} else if (this.data.device.type === DeviceType.WebAPI) {
+			// pwd is the value of the Authorization header
+			if (this.security.password || this.security.caCertificateFileName) {
+				let result = <DeviceSecurityGeneral>{
+					pwd: this.security.password,
+					caCert: this.security.caCertificateFileName
+				};
+				return result;
+			}
 		}
 		return null;
 	}
@@ -503,7 +513,7 @@ export class DevicePropertyComponent implements OnInit, OnDestroy {
 			this.security.clientId = value.clientId;
 			this.security.grant_type = value.gt;
 			this.security.privKey = value.privKey;
-			if (value.uid || value.pwd || value.clientId) {
+			if ((value.uid || value.pwd || value.clientId) && this.data.device.type !== DeviceType.WebAPI) {
 				this.panelProperty?.open();
 			}
 			this.security.certificateFileName = value.cert;

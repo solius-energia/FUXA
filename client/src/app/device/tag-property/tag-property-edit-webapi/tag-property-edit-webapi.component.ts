@@ -38,7 +38,7 @@ export class TagPropertyEditWebapiComponent implements OnInit, OnDestroy {
                 this.treetable.update(false);
             }
         });
-        this.hmiService.askWebApiProperty(this.data.device.property);
+        this.hmiService.askWebApiProperty(this.data.device.property, this.data.device.id);
     }
 
     ngOnDestroy() {
@@ -69,8 +69,13 @@ export class TagPropertyEditWebapiComponent implements OnInit, OnDestroy {
             node.expanded = true;
             this.treetable.addNode(node, parent, true);
             let idx = 0;
+            const ids = this.arrayItemIds(nodes);
             for(var n in nodes) {
-                this.addTreeNodes(nodes[n], '[' + idx++ + ']', node);
+                const position = '[' + idx + ']';
+                // tags already defined by the position keep it
+                const byPosition = Object.values(this.data.device.tags).some((t: Tag) => t.address?.startsWith(nodeId + ':' + position + ':'));
+                this.addTreeNodes(nodes[n], byPosition ? position : ids[idx] || position, node);
+                idx++;
             }
         } else if (nodes && typeof nodes === 'object') {
             node.expanded = true;
@@ -100,6 +105,14 @@ export class TagPropertyEditWebapiComponent implements OnInit, OnDestroy {
             }
             this.treetable.addNode(node, parent, enabled);
         }
+    }
+
+    /**
+     * Items with their own id are addressed by it, '[id=<id>]' (see the driver), so the tags don't depend on the order of the list
+     */
+    private arrayItemIds(items: any[]): string[] {
+        const ids = items.map(item => item && ['string', 'number'].includes(typeof item.id) && item.id !== '' ? `[id=${item.id}]` : null);
+        return ids.map(id => id && ids.indexOf(id) === ids.lastIndexOf(id) ? id : null);
     }
 
     getSelectedTreeNodes(nodes: Array<Node>, defined: any): Array<Node> {

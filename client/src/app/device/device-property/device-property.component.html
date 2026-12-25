@@ -337,6 +337,19 @@
                         <input [(ngModel)]="data.device.property.address" style="width: 350px" type="ip"
                             (click)="onAddressChanged()">
                     </div>
+                    <div class="my-form-field block mb10">
+                        <span>{{'device.property-webapi-authorization' | translate}}</span>
+                        <input autocomplete="off" [type]="showPassword ? 'text' : 'password'" [(ngModel)]="security.password"
+                            style="width: 315px" (keydown)="keyDownStopPropagation($event)">
+                        <mat-icon matSuffix (click)="showPassword = !showPassword" class="show-password">{{showPassword ? 'visibility' : 'visibility_off'}}</mat-icon>
+                    </div>
+                    <div class="my-form-field block mb10">
+                        <span>{{'device.property-certificate-ca' | translate}}</span>
+                        <app-file-upload [fileName]="security.caCertificateFileName"
+                            destination="certificates"
+                            (onFileChange)="security.caCertificateFileName = $event?.name ? $event.name : null">
+                        </app-file-upload>
+                    </div>
                     <div class="my-form-field my-expansion-panel webapi-result-panel">
                         <mat-expansion-panel [disabled]="!data.device.property.method || !data.device.property.address"
                             #panelProperty (closed)="onPropertyExpand(false)"

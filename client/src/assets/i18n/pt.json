@@ -1104,6 +1104,7 @@
     "device.property-certificate": "Certificado",
     "device.property-certificate-key": "Chave privada",
     "device.property-certificate-ca": "Certificado CA",
+    "device.property-webapi-authorization": "Autorização (chave de API)",
     "device.security-none": "Nenhuma",
     "device.security-sign": "Inscrever",
     "device.security-signandencrypt": "Inscrever e Encriptar",

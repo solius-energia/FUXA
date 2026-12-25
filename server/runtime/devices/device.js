@@ -78,6 +78,7 @@ function Device(data, runtime) {
         if (!HTTPclient) {
             return null;
         }
+        data.certificatesDir = path.resolve(runtime.settings.appDir, '_certificates');
         comm = HTTPclient.create(data, logger, events, runtime);
     } else if (data.type === DeviceEnum.MQTTclient) {
         if (!MQTTclient) {
@@ -441,7 +442,8 @@ function Device(data, runtime) {
      * Bind function to ask project stored property (security)
      */
     this.bindGetProperty = function (fnc) {
-        if (data.type === DeviceEnum.OPCUA || data.type === DeviceEnum.MQTTclient || data.type === DeviceEnum.ODBC || data.type === DeviceEnum.SNMP) {
+        if (data.type === DeviceEnum.OPCUA || data.type === DeviceEnum.MQTTclient || data.type === DeviceEnum.ODBC || data.type === DeviceEnum.SNMP ||
+            data.type === DeviceEnum.WebAPI) {
             comm.bindGetProperty(fnc);
         }
     }
@@ -561,11 +563,13 @@ function getSupportedProperty(endpoint, type, packagerManager) {
 /**
  * Return the result of request
  * @param {*} property
+ * @param {*} security authorization and certificate of the authority, not saved in the property
+ * @param {*} certificatesDir
  */
-function getRequestResult(property) {
+function getRequestResult(property, security, certificatesDir) {
     return new Promise(function (resolve, reject) {
         if (HTTPclient) {
-            HTTPclient.getRequestResult(property).then(function (result) {
+            HTTPclient.getRequestResult(property, security, certificatesDir).then(function (result) {
                 resolve(result);
             }).catch(function (err) {
                 reject(err);

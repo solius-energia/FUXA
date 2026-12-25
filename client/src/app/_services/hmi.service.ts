@@ -388,9 +388,9 @@ export class HmiService {
     /**
      * Ask device webapi result to test
      */
-    public askWebApiProperty(property) {
+    public askWebApiProperty(property, deviceId?: string, security?: any) {
         if (this.socket) {
-            let msg = { property: property };
+            let msg = { property: property, deviceId: deviceId, security: security };
             this.socket.emit(IoEventTypes.DEVICE_WEBAPI_REQUEST, msg);
         }
     }

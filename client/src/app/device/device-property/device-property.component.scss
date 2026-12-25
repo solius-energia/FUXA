@@ -44,7 +44,7 @@
 
     .multiline {
         overflow: auto;
-        max-height: 300px;
+        max-height: clamp(60px, calc(100vh - 620px), 300px);   // keeps the buttons on a small screen
     }
 
     .address {

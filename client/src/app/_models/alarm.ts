@@ -51,6 +51,13 @@ export class AlarmSubRange {
 
 export class AlarmSubProperty extends AlarmSubRange {
     enabled: boolean;
+    /** Active when the value is out of the range */
+    outside?: boolean;
+    /** How far beyond the limit the value has to go to be back to normal */
+    deadband?: number;
+    /** Check the alarm only while this tag is at or above conditionMin */
+    conditionTag?: string;
+    conditionMin?: number;
     text: string;
     group: string;
     ackmode: AlarmAckMode;

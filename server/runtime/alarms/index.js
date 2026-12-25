@@ -313,7 +313,7 @@ function AlarmsManager(_runtime) {
                     groupalarms.forEach(alr => {
                         var before = alr.status;
                         var value = _checkBitmask(alr, tag.value);
-                        if (alr.check(time, tag.ts, value, tag.value)) {
+                        if (alr.check(time, tag.ts, value, tag.value, _isOnHold(alr))) {
                             changed.push(alr);
                             _addTransition(transitions, alr, before, time);
                         }
@@ -354,6 +354,18 @@ function AlarmsManager(_runtime) {
             }
             transitions.push({ name: alr.getId(), type: alr.type, text: sub.text, group: sub.group, active: raised, time: time, value: value, telegram: !!sub.telegram });
         }
+    }
+
+    /**
+     * With a condition the alarm is checked only while the condition tag is at or above its minimum: otherwise, or without a value, it stays as it is
+     */
+    var _isOnHold = function (alr) {
+        var sub = alr.subproperty;
+        if (!sub.conditionTag) {
+            return false;
+        }
+        var value = devices.getDeviceValue(devices.getDeviceIdFromTag(sub.conditionTag), sub.conditionTag)?.value;
+        return utils.isNullOrUndefined(value) || value === '' || !(Number(value) >= Number(sub.conditionMin || 0));
     }
 
     var _checkBitmask = function(alarm, value) {
@@ -610,13 +622,27 @@ function Alarm(name, type, subprop, tagprop) {
         return this.name + '^~^' + this.type;
     }
 
-    this.check = function (time, dt, value, displayValue) {
+    /**
+     * Is the value in the range of the alarm, or out of it with 'outside'.
+     * An active alarm goes back to normal only when the value is beyond the limit by more than the deadband
+     */
+    this.isOnRange = function (value) {
+        var sub = this.subproperty;
+        var active = this.status === AlarmStatusEnum.ON || this.status === AlarmStatusEnum.ACK;
+        var deadband = active && Number(sub.deadband) > 0 ? Number(sub.deadband) : 0;
+        if (sub.outside) {
+            return value < Number(sub.min) + deadband || value > Number(sub.max) - deadband;
+        }
+        return value >= Number(sub.min) - deadband && value <= Number(sub.max) + deadband;
+    }
+
+    this.check = function (time, dt, value, displayValue, onhold) {
         if (this.lastcheck + (this.subproperty.checkdelay * TimeMultiplier) > time) {
             return false;
         }
         this.lastcheck = time;
         this.toremove = false;
-        var onrange = (value >= this.subproperty.min && value <= this.subproperty.max);
+        var onrange = onhold ? (this.status === AlarmStatusEnum.ON || this.status === AlarmStatusEnum.ACK) : this.isOnRange(value);
         switch(this.status) {
             case AlarmStatusEnum.VOID:
                 //  check to activate

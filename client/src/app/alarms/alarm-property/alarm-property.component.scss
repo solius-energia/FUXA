@@ -23,6 +23,19 @@
         opacity: 0.6;
     }
 
+    // the buttons stay in sight on low screens (the dialog starts at 80px)
+    .property-content {
+        max-height: calc(100vh - 240px) !important;
+        overflow-y: auto;
+    }
+
+    .conditions {
+        display: flex;
+        align-items: flex-end;
+        gap: 14px;
+        margin-bottom: 10px;
+    }
+
     .action-item {
         display: block;
         width: 100%;
